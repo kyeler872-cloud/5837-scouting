@@ -308,6 +308,8 @@ export default function EventDetailPage() {
 	const [pitRobotEdit, setPitRobotEdit] = useState<PitRobotEditDraft | null>(null);
 	const [pitRobotSaving, setPitRobotSaving] = useState(false);
 	const [pitRobotError, setPitRobotError] = useState("");
+	const [pitPresenceError, setPitPresenceError] = useState("");
+	const [activePitScouts, setActivePitScouts] = useState<Record<string, string[]>>({});
 	const [matchAutoDrafts, setMatchAutoDrafts] = useState<Record<string, MatchAutoDraft>>({});
 	const [editingMatchKey, setEditingMatchKey] = useState<string | null>(null);
 	const [error, setError] = useState("");
@@ -335,6 +337,86 @@ export default function EventDetailPage() {
 			if (scoutingMatchKey) void closeScoutingMatch();
 		}
 	}, [activeTab, scoutingMatchKey]);
+
+	useEffect(() => {
+		if (activeTab !== "pit") return;
+		let cancelled = false;
+		const refresh = async () => {
+			try {
+				const token = await getToken();
+				const response = await fetch(`/api/events/${league}/${encodeURIComponent(season)}/${encodeURIComponent(eventCode)}`, {
+					method: "PUT",
+					headers: { "content-type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+					body: JSON.stringify({ action: "pit-scouting-presence" }),
+				});
+				const data = await readResponse<{ scouts?: { teamNumber: string; displayName: string }[]; error?: string }>(response);
+				if (!response.ok || !data.scouts) throw new Error(data.error || "Could not refresh pit scouting activity.");
+				if (!cancelled) {
+					setPitPresenceError("");
+					setActivePitScouts(Object.fromEntries(data.scouts.reduce((entries, scout) => {
+						const names = entries.get(scout.teamNumber) || [];
+						names.push(scout.displayName);
+						entries.set(scout.teamNumber, names);
+						return entries;
+					}, new Map<string, string[]>())));
+				}
+			} catch (refreshError) {
+				if (!cancelled) setPitPresenceError(refreshError instanceof Error ? refreshError.message : "Could not refresh pit scouting activity.");
+			}
+		};
+		void refresh();
+		const interval = window.setInterval(() => void refresh(), 5000);
+		return () => {
+			cancelled = true;
+			window.clearInterval(interval);
+		};
+	}, [activeTab, getToken, league, season, eventCode]);
+
+	useEffect(() => {
+		if (activeTab !== "pit" || !selectedPitTeam || !pitRobotEdit) return;
+		let cancelled = false;
+		let claimed = false;
+		const send = async (action: "claim-pit-scouting" | "renew-pit-scouting" | "release-pit-scouting") => {
+			const token = await getToken();
+			const response = await fetch(`/api/events/${league}/${encodeURIComponent(season)}/${encodeURIComponent(eventCode)}`, {
+				method: "PUT",
+				headers: { "content-type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+				body: JSON.stringify({ action, teamNumber: selectedPitTeam }),
+			});
+			const data = await readResponse<{ scouts?: { teamNumber: string; displayName: string }[]; error?: string }>(response);
+			if (!response.ok || !data.scouts) throw new Error(data.error || "Could not update pit scouting activity.");
+			if (!cancelled) {
+				setPitPresenceError("");
+				setActivePitScouts(Object.fromEntries(data.scouts.reduce((entries, scout) => {
+					const names = entries.get(scout.teamNumber) || [];
+					names.push(scout.displayName);
+					entries.set(scout.teamNumber, names);
+					return entries;
+				}, new Map<string, string[]>())));
+			}
+		};
+		const release = () => {
+			void send("release-pit-scouting").catch((releaseError) => {
+				if (!cancelled) setPitPresenceError(releaseError instanceof Error ? releaseError.message : "Could not release pit scouting activity.");
+			});
+		};
+		void send("claim-pit-scouting").then(() => {
+			claimed = true;
+			if (cancelled) release();
+		}).catch((claimError) => {
+			if (!cancelled) setPitPresenceError(claimError instanceof Error ? claimError.message : "Could not start pit scouting activity.");
+		});
+		const interval = window.setInterval(() => {
+			void send("renew-pit-scouting").catch((renewError) => {
+				if (!cancelled) setPitPresenceError(renewError instanceof Error ? renewError.message : "Could not renew pit scouting activity.");
+			});
+		}, 10000);
+		return () => {
+			cancelled = true;
+			window.clearInterval(interval);
+			if (claimed) release();
+		};
+	}, [activeTab, selectedPitTeam, Boolean(pitRobotEdit), getToken, league, season, eventCode]);
 
 	useEffect(() => {
 		const mediaQuery = window.matchMedia("(max-width: 560px)");
@@ -1288,17 +1370,22 @@ export default function EventDetailPage() {
 						{activeTab === "pit" && <section className="pit-scouting-panel" aria-labelledby="pit-scouting-heading">
 							<header className="pit-scouting-heading">
 								<div><p className="section-kicker">Robot profiles</p><h2 id="pit-scouting-heading">Pit Scouting</h2></div>
-								<p>A team counts as scouted when a robot profile was updated during this event. Most recent event-day editor is shown.</p>
 							</header>
+							{pitPresenceError && <p className="lookup-warning" role="status">{pitPresenceError}</p>}
 							{eventData.teams.length ? <div className="pit-scouting-team-list">{eventData.teams.map((team) => {
 								const scouting = eventData.pitScouting[team.number];
 								const robots = eventData.pitRobots[team.number] || [];
+								const activeScouts = activePitScouts[team.number] || [];
 								return <button className="pit-scouting-team-card" key={team.number} type="button" onClick={() => {
 									setSelectedPitTeam(team.number);
 									setPitRobotEdit(null);
 									setPitRobotError("");
 								}}>
-									<span className="pit-team-card-heading"><strong>{league} {team.number}</strong>{team.name && <span>{team.name}</span>}</span>
+									<span className="pit-team-card-heading"><strong>{league} {team.number}</strong>{team.name && <span>{team.name}</span>}
+										{activeScouts.length > 0 && <span className="pit-team-card-active-scouts">{activeScouts.length === 1
+											? `${activeScouts[0]} is scouting`
+											: `${activeScouts.join(", ")} are scouting`}</span>}
+									</span>
 									<span className="pit-team-card-robot">{robots.find((robot) => !robot.endMonth)?.name || robots[0]?.name || "No profile yet"}</span>
 									<span className="pit-team-card-status"><span className={`pit-scouting-status${scouting?.scouted ? " is-scouted" : ""}`}>{scouting?.scouted ? "Scouted" : "Not scouted"}</span></span>
 									<span className="pit-team-card-attribution">{scouting?.updatedBy ? `Scouted by ${scouting.updatedBy}` : "Not scouted at this event"}</span>
@@ -1481,7 +1568,6 @@ function MatchScoutingDialog({ match, started, allianceMode, drafts, allianceTip
 				Blue {match.blueScore === null ? "—" : match.blueScore} · Red {match.redScore === null ? "—" : match.redScore}
 			</p>
 			{!started ? <>
-				<p className="match-scouting-lock-instructions">Choose which alliance you’re scouting. A live lock prevents another scout from editing the same side.</p>
 				<div className="match-scouting-lock-options">
 					{(["both", "blue", "red"] as const).map((mode) => {
 						const isBlocked = mode === "both"

@@ -1068,6 +1068,7 @@ html[data-theme="light"] .settings-saved {
 .pit-scouting-team-list { display: grid; gap: 0.55rem; }
 .pit-scouting-team-card { display: grid; grid-template-columns: minmax(8rem, 1fr) minmax(8rem, 1fr) auto minmax(9rem, 1fr) minmax(10rem, 1.2fr); align-items: center; gap: 0.55rem 1rem; width: 100%; border: 1px solid var(--line); border-left: 3px solid var(--blue-600); background: var(--navy-900); padding: 0.8rem 1rem; color: var(--muted); cursor: pointer; font: inherit; text-align: left; }
 .pit-scouting-team-card:hover, .pit-scouting-team-card:focus-visible { border-color: var(--blue-600); background: #10233b; outline: none; }
+.pit-team-card-active-scouts { display: block; margin-top: 0.25rem; color: #67d6b7; font-size: 0.7rem; font-weight: 750; }
 .pit-team-card-heading { display: grid; gap: 0.2rem; }
 .pit-team-card-heading strong { color: var(--blue-300); font-size: 0.85rem; }
 .pit-team-card-heading span, .pit-team-card-robot, .pit-team-card-attribution, .pit-team-card-updated { font-size: 0.72rem; }

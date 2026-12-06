@@ -1260,6 +1260,58 @@ async function handleMatchScoutingLockAction(
 	}
 }
 
+async function handlePitScoutingPresenceAction(
+	env: EventEnv,
+	request: Request,
+	userId: string,
+	league: string,
+	season: string,
+	eventCode: string,
+	body: { action?: unknown; teamNumber?: unknown },
+) {
+	if (body.action !== "pit-scouting-presence" && (typeof body.teamNumber !== "string" || !/^\d{1,6}$/.test(body.teamNumber))) {
+		return json({ error: "Choose a valid team." }, 400);
+	}
+	try {
+		if (body.action === "pit-scouting-presence") {
+			const rows = await env.SCOUTING_DB!.prepare(`SELECT team_number, account_name FROM event_pit_scouting_presence
+				WHERE league = ? AND season = ? AND event_code = ? AND expires_at > CURRENT_TIMESTAMP
+				ORDER BY team_number, account_name`)
+				.bind(league, season, eventCode)
+				.all<{ team_number: string; account_name: string }>();
+			return json({ scouts: rows.results.map((row) => ({ teamNumber: row.team_number, displayName: row.account_name })) });
+		}
+		if (body.action === "claim-pit-scouting" || body.action === "renew-pit-scouting") {
+			const actor = await getAuditActor(env, userId, getLocalContributorName(request), true);
+			await env.SCOUTING_DB!.prepare(`INSERT INTO event_pit_scouting_presence
+				(league, season, event_code, team_number, user_id, account_name, expires_at, updated_at)
+				VALUES (?, ?, ?, ?, ?, ?, datetime('now', '+30 seconds'), CURRENT_TIMESTAMP)
+				ON CONFLICT(league, season, event_code, team_number, user_id)
+				DO UPDATE SET account_name = excluded.account_name, expires_at = excluded.expires_at, updated_at = excluded.updated_at`)
+				.bind(league, season, eventCode, body.teamNumber, userId, actor.accountName)
+				.run();
+		} else if (body.action === "release-pit-scouting") {
+			await env.SCOUTING_DB!.prepare(`DELETE FROM event_pit_scouting_presence
+				WHERE league = ? AND season = ? AND event_code = ? AND team_number = ? AND user_id = ?`)
+				.bind(league, season, eventCode, body.teamNumber, userId)
+				.run();
+		} else {
+			return json({ error: "Unknown pit scouting presence action." }, 400);
+		}
+		const rows = await env.SCOUTING_DB!.prepare(`SELECT team_number, account_name FROM event_pit_scouting_presence
+			WHERE league = ? AND season = ? AND event_code = ? AND expires_at > CURRENT_TIMESTAMP
+			ORDER BY team_number, account_name`)
+			.bind(league, season, eventCode)
+			.all<{ team_number: string; account_name: string }>();
+		return json({ scouts: rows.results.map((row) => ({ teamNumber: row.team_number, displayName: row.account_name })) });
+	} catch (error) {
+		if (error instanceof Error && /no such table:\s*event_pit_scouting_presence/i.test(error.message)) {
+			return json({ error: "Pit scouting presence is not set up yet. Apply database migration 0033." }, 503);
+		}
+		return json({ error: `Could not update pit scouting presence: ${error instanceof Error ? error.message : "database error"}` }, 503);
+	}
+}
+
 export async function action({ request, params, context }: Route.ActionArgs) {
 	const env = context.get(cloudflareContext).env as EventEnv;
 	if (!env.CLERK_SECRET_KEY) return json({ error: "Server authentication is not configured." }, 503);
@@ -1307,6 +1359,10 @@ export async function action({ request, params, context }: Route.ActionArgs) {
 	if (body.action === "match-scouting-locks" || body.action === "claim-match-scouting" ||
 		body.action === "renew-match-scouting" || body.action === "release-match-scouting") {
 		return handleMatchScoutingLockAction(env, request, session.sub, league, season, eventCode, body);
+	}
+	if (body.action === "pit-scouting-presence" || body.action === "claim-pit-scouting" ||
+		body.action === "renew-pit-scouting" || body.action === "release-pit-scouting") {
+		return handlePitScoutingPresenceAction(env, request, session.sub, league, season, eventCode, body);
 	}
 	if (body.action === "alliance-robot-scouting") {
 		return saveOpenAllianceRobotScouting(env, request, session.sub, league, season, eventCode, body);
