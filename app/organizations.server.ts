@@ -145,12 +145,24 @@ export async function ensureWaterlooOrganization(db: D1Database, env: Organizati
 	let clerkOrganizationId = record.clerk_organization_id;
 	if (!clerkOrganizationId) {
 		let clerkOrganization;
-		try {
-			clerkOrganization = await client.organizations.getOrganization({
-				organizationId: WATERLOO_CLERK_ORGANIZATION_ID,
-			});
-		} catch (error) {
-			throw new Error(`Could not load the existing Waterloo Robotics organization in Clerk: ${clerkErrorMessage(error)}`);
+		if (env.CLERK_SECRET_KEY?.startsWith("sk_test_")) {
+			try {
+				clerkOrganization = await client.organizations.createOrganization({
+					name: record.name,
+					slug: `waterloo-robotics-${crypto.randomUUID().slice(0, 8)}`,
+					createdBy: adminUserId,
+				});
+			} catch (error) {
+				throw new Error(`Could not create Waterloo Robotics organization in Clerk Development: ${clerkErrorMessage(error)}`);
+			}
+		} else {
+			try {
+				clerkOrganization = await client.organizations.getOrganization({
+					organizationId: WATERLOO_CLERK_ORGANIZATION_ID,
+				});
+			} catch (error) {
+				throw new Error(`Could not load the existing Waterloo Robotics organization in Clerk: ${clerkErrorMessage(error)}`);
+			}
 		}
 		if (clerkOrganization.name.trim().toLowerCase() !== record.name.trim().toLowerCase()) {
 			throw new Error("The configured Clerk organization ID does not match Waterloo Robotics.");

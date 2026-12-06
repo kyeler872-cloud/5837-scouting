@@ -33,7 +33,19 @@ type TeamLookupResponse = {
     overrides: Record<string, { value: string; displayName: string }>;
     selectedEvents: Record<string, { eventName: string; displayName: string }>;
     customEvents: { code: string; name: string; date: string | null; displayName: string }[];
-    performance: { auto: { average: string | null; matchCount: number }; teleop: { average: string | null; matchCount: number } };
+    performance: {
+        auto: { average: string | null; matchCount: number };
+        teleop: { average: string | null; matchCount: number };
+        record: {
+            wins: number;
+            losses: number;
+            ties: number;
+            matchCount: number;
+            winPercentage: string | null;
+            averagePointsFor: string | null;
+            averagePointsAgainst: string | null;
+        };
+    };
     performanceByEvent: EventPerformance[];
     noteMentions: {
         eventNotes: { event_code: string; eventName: string; category: string; content: string; attributions: { text: string; contributorId: string; contributorName: string }[]; created_at: string }[];
@@ -63,6 +75,8 @@ type RobotEntry = {
     endMonth: string | null;
     scoringCapabilities: RobotScoringCapabilities;
     autos: RobotAuto[];
+    updatedAt: string | null;
+    updatedBy: string | null;
 };
 
 type RobotImage = {
@@ -343,7 +357,7 @@ export default function Home() {
         }
     }
 
-    async function saveRobot(robot: Omit<RobotEntry, "id">, robotId?: string) {
+    async function saveRobot(robot: Omit<RobotEntry, "id" | "updatedAt" | "updatedBy">, robotId?: string) {
         if (!result) return;
         try {
             const token = await getToken();
@@ -502,6 +516,11 @@ export default function Home() {
                             <div><span>Rookie year</span><strong>{textValue(result.team, ["rookieYear", "rookie_year"]) || "Unavailable"}</strong></div>
                             <div><span>Events</span><SourceMark league={result.league} /><strong>{records(result.events).length || "None listed"}</strong></div>
                             <div><span>Awards</span><SourceMark league={result.league} /><strong>{records(result.awards).length || "None listed"}</strong></div>
+                            <div><span>Season record</span><strong>{result.performance.record.matchCount
+                                ? `${result.performance.record.wins}–${result.performance.record.losses}–${result.performance.record.ties}`
+                                : "—"}</strong></div>
+                            <div><span>Win rate</span><strong>{result.performance.record.winPercentage || "—"}</strong></div>
+                            <div><span>Average points for / against</span><strong>{result.performance.record.averagePointsFor ?? "—"} / {result.performance.record.averagePointsAgainst ?? "—"}</strong></div>
                         </div>
                         <div className="team-sections-layout">
                             <aside className="section-sidebar" aria-label="Team page sections">
@@ -715,7 +734,7 @@ function emptyScoringCapabilities(): RobotScoringCapabilities {
 
 function RobotSection({ robots, onSave, onSaveAuto, league, season }: {
     robots: RobotEntry[];
-    onSave: (robot: Omit<RobotEntry, "id">, robotId?: string) => Promise<void>;
+    onSave: (robot: Omit<RobotEntry, "id" | "updatedAt" | "updatedBy">, robotId?: string) => Promise<void>;
     onSaveAuto: (robotId: string, auto?: RobotAuto, deleteAutoId?: string) => Promise<void>;
     league: "FTC" | "FRC";
     season: string;
@@ -818,7 +837,7 @@ function RobotCard({ robot, editing, onEdit, onSave, onSaveAuto, onCancel, showS
     robot: RobotEntry;
     editing: boolean;
     onEdit: (robot: RobotEntry) => void;
-    onSave: (robot: Omit<RobotEntry, "id">, robotId?: string) => Promise<void>;
+    onSave: (robot: Omit<RobotEntry, "id" | "updatedAt" | "updatedBy">, robotId?: string) => Promise<void>;
     onSaveAuto: (robotId: string, auto?: RobotAuto, deleteAutoId?: string) => Promise<void>;
     onCancel: () => void;
     showScoringCapabilities: boolean;
@@ -890,6 +909,9 @@ function RobotCard({ robot, editing, onEdit, onSave, onSaveAuto, onCancel, showS
                     {!editing && <button className="edit-robot-button" type="button" onClick={() => onEdit(robot)} aria-label={`Edit ${robot.name || "unnamed robot"}`}>Edit</button>}
                 </div>
             </div>
+            <p className="robot-updated-attribution">{robot.updatedAt
+                ? `Last profile update ${new Date(robot.updatedAt).toLocaleString()}${robot.updatedBy ? ` by ${robot.updatedBy}` : ""}`
+                : "No profile updates recorded yet."}</p>
             {editing ? (
                 <form className="robot-edit-form" onSubmit={(event) => void saveMetadata(event)}>
                     <section className="robot-metadata-editor" aria-labelledby={`robot-metadata-${robot.id}`}>

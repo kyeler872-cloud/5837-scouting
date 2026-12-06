@@ -19,8 +19,17 @@ type MatchScoutingRecord = {
 	flower: number | null;
 	pollen: number | null;
 	nectar: number | null;
+	autoPollen: number | null;
+	autoNectar: number | null;
+	teleopPollen: number | null;
+	teleopNectar: number | null;
+	autoLeft: boolean | null;
+	autoParked: boolean | null;
+	endgameParked: boolean | null;
 	allianceTips?: number | null;
 	allianceAutoPoints?: number | null;
+	autoAllianceTips?: number | null;
+	teleopAllianceTips?: number | null;
 	additionalNotes: string;
 	updatedBy: string;
 	updatedAt: string;
@@ -31,6 +40,17 @@ type MatchScoutingDraft = {
 	nectar: string;
 	additionalNotes: string;
 };
+type RobotScoutingDraft = {
+	autoPollen: number;
+	autoNectar: number;
+	teleopPollen: number;
+	teleopNectar: number;
+	autoLeft: boolean;
+	autoParked: boolean;
+	endgameParked: boolean;
+};
+type ScoutingLock = { displayName: string; mode: "blue" | "red" | "both"; isMine: boolean };
+type MatchScoutingLocks = Partial<Record<"blue" | "red", ScoutingLock | null>>;
 type MatchAllianceScouting = {
 	alliance: "red" | "blue";
 	allianceTips: number | null;
@@ -52,6 +72,34 @@ type MatchAllianceScoutingUpdate = {
 };
 type MatchAllianceScoutingDraft = { allianceTips: string; allianceAutoPoints: string };
 type EventAuto = { id: string; name: string; alliance: "red" | "blue"; score: number | null; path: AutoPath };
+type PitRobot = {
+	id: string;
+	name: string;
+	description: string;
+	imageUrls: { id: string; url: string }[];
+	startMonth: string;
+	endMonth: string | null;
+	scoringCapabilities: Record<string, unknown>;
+	autos: EventAuto[];
+	updatedAt: string | null;
+	updatedBy: string | null;
+};
+type PitRobotCapabilities = {
+	flower: boolean;
+	flowerActions: ("Take from" | "Input into")[];
+	hive: boolean;
+	hivePosition: "Underhand" | "Overhand" | null;
+	hiveShooterType: "Fixed" | "Dynamic" | null;
+};
+type PitRobotEditDraft = {
+	robotId: string | null;
+	name: string;
+	description: string;
+	startMonth: string;
+	endMonth: string;
+	imageUrls: { id: string; url: string }[];
+	scoringCapabilities: PitRobotCapabilities;
+};
 type MatchAutoSelection = {
 	teamNumber: string;
 	robotId: string;
@@ -74,6 +122,7 @@ type EventMatch = {
 	completed: boolean;
 	notes: Partial<Record<MatchPhase, MatchNote[]>>;
 	scouting: MatchScoutingRecord[];
+	scoutingLocks: MatchScoutingLocks;
 	allianceScouting: MatchAllianceScouting[];
 	autoPath: { path: AutoPath; displayName: string } | null;
 	autoSelections: MatchAutoSelection[];
@@ -86,6 +135,10 @@ type EventData = {
 	event: { name: string; startDate: string | null; endDate: string | null; city: string; state: string; country: string; region: string; custom: boolean };
 	teams: EventTeam[];
 	activeRobots: Record<string, { id: string; name: string; autos: EventAuto[] }>;
+	pitRobots: Record<string, PitRobot[]>;
+	pitScouting: Record<string, { scouted: boolean; updatedBy: string | null; updatedAt: string | null }>;
+	organizationTeamNumbers: string[];
+	isActiveEvent: boolean;
 	matches: EventMatch[];
 	notes: Record<string, AttributedNoteDocument & { updatedBy: string; updatedByAccountName: string; updatedAt: string }>;
 	photosUrl: string;
@@ -154,6 +207,40 @@ function scoutingDraftForTeam(match: EventMatch, teamNumber: string): MatchScout
 	};
 }
 
+function robotScoutingDraftForTeam(match: EventMatch, teamNumber: string): RobotScoutingDraft {
+	const record = match.scouting.find((entry) => entry.teamNumber === teamNumber);
+	return {
+		autoPollen: record?.autoPollen ?? 0,
+		autoNectar: record?.autoNectar ?? 0,
+		teleopPollen: record?.teleopPollen ?? 0,
+		teleopNectar: record?.teleopNectar ?? 0,
+		autoLeft: record?.autoLeft ?? false,
+		autoParked: record?.autoParked ?? false,
+		endgameParked: record?.endgameParked ?? false,
+	};
+}
+
+function pitRobotEditDraft(robot?: PitRobot): PitRobotEditDraft {
+	const capabilities = robot?.scoringCapabilities || {};
+	return {
+		robotId: robot?.id || null,
+		name: robot?.name || "",
+		description: robot?.description || "",
+		startMonth: robot?.startMonth || "",
+		endMonth: robot?.endMonth || "",
+		imageUrls: robot?.imageUrls.map(({ id, url }) => ({ id, url })) || [],
+		scoringCapabilities: {
+			flower: capabilities.flower === true,
+			flowerActions: Array.isArray(capabilities.flowerActions)
+				? capabilities.flowerActions.filter((action): action is "Take from" | "Input into" => action === "Take from" || action === "Input into")
+				: [],
+			hive: capabilities.hive === true,
+			hivePosition: capabilities.hivePosition === "Underhand" || capabilities.hivePosition === "Overhand" ? capabilities.hivePosition : null,
+			hiveShooterType: capabilities.hiveShooterType === "Fixed" || capabilities.hiveShooterType === "Dynamic" ? capabilities.hiveShooterType : null,
+		},
+	};
+}
+
 function allianceScoutingDraftFor(match: EventMatch, alliance: "red" | "blue"): MatchAllianceScoutingDraft {
 	const record = match.allianceScouting.find((entry) => entry.alliance === alliance);
 	const legacy = match.scouting.find((entry) =>
@@ -205,6 +292,22 @@ export default function EventDetailPage() {
 	const [matchNoteDrafts, setMatchNoteDrafts] = useState<Record<string, string>>({});
 	const [matchScoutingDrafts, setMatchScoutingDrafts] = useState<Record<string, MatchScoutingDraft>>({});
 	const [matchAllianceScoutingDrafts, setMatchAllianceScoutingDrafts] = useState<Record<string, MatchAllianceScoutingDraft>>({});
+	const [robotScoutingDrafts, setRobotScoutingDrafts] = useState<Record<string, RobotScoutingDraft>>({});
+	const [allianceTipDrafts, setAllianceTipDrafts] = useState<Record<string, { auto: number; teleop: number }>>({});
+	const [savingAlliances, setSavingAlliances] = useState<Record<string, boolean>>({});
+	const [finishingScouting, setFinishingScouting] = useState(false);
+	const [scoutingMatchKey, setScoutingMatchKey] = useState<string | null>(null);
+	const [scoutingPendingMatchKey, setScoutingPendingMatchKey] = useState<string | null>(null);
+	const [scoutingAllianceMode, setScoutingAllianceMode] = useState<"blue" | "red" | "both">("both");
+	const [matchScoutingError, setMatchScoutingError] = useState("");
+	const [activeTab, setActiveTab] = useState<"overview" | "pit" | "match">(() => {
+		const tab = new URLSearchParams(location.search).get("tab");
+		return tab === "pit" || tab === "match" ? tab : "overview";
+	});
+	const [selectedPitTeam, setSelectedPitTeam] = useState<string | null>(null);
+	const [pitRobotEdit, setPitRobotEdit] = useState<PitRobotEditDraft | null>(null);
+	const [pitRobotSaving, setPitRobotSaving] = useState(false);
+	const [pitRobotError, setPitRobotError] = useState("");
 	const [matchAutoDrafts, setMatchAutoDrafts] = useState<Record<string, MatchAutoDraft>>({});
 	const [editingMatchKey, setEditingMatchKey] = useState<string | null>(null);
 	const [error, setError] = useState("");
@@ -222,12 +325,89 @@ export default function EventDetailPage() {
 	const returnTo = requestedReturn.startsWith("/home") || requestedReturn.startsWith("/events") ? requestedReturn : "/events";
 
 	useEffect(() => {
+		const tab = new URLSearchParams(location.search).get("tab");
+		setActiveTab(tab === "pit" || tab === "match" ? tab : "overview");
+	}, [location.search]);
+
+	useEffect(() => {
+		if (activeTab !== "match") {
+			setScoutingPendingMatchKey(null);
+			if (scoutingMatchKey) void closeScoutingMatch();
+		}
+	}, [activeTab, scoutingMatchKey]);
+
+	useEffect(() => {
 		const mediaQuery = window.matchMedia("(max-width: 560px)");
 		const updateLayout = () => setIsMobile(mediaQuery.matches);
 		updateLayout();
 		mediaQuery.addEventListener("change", updateLayout);
 		return () => mediaQuery.removeEventListener("change", updateLayout);
 	}, []);
+
+	useEffect(() => {
+		let cancelled = false;
+		const refresh = async () => {
+			try {
+				const token = await getToken();
+				const response = await fetch(`/api/events/${league}/${encodeURIComponent(season)}/${encodeURIComponent(eventCode)}`, {
+					method: "PUT",
+					headers: { "content-type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+					body: JSON.stringify({ action: "match-scouting-locks" }),
+				});
+				const data = await readResponse<{ locks?: { matchKey: string; red: MatchScoutingLocks["red"]; blue: MatchScoutingLocks["blue"] }[]; error?: string }>(response);
+				if (!response.ok || !data.locks) throw new Error(data.error || "Could not refresh match scouting availability.");
+				if (!cancelled) setEventData((current) => current ? {
+					...current,
+					matches: current.matches.map((match) => ({
+						...match,
+						scoutingLocks: data.locks?.find((lock) => lock.matchKey === match.matchKey) || { red: null, blue: null },
+					})),
+				} : current);
+			} catch (refreshError) {
+				if (!cancelled) setMatchScoutingError(refreshError instanceof Error ? refreshError.message : "Could not refresh match scouting availability.");
+			}
+		};
+		void refresh();
+		const interval = window.setInterval(() => void refresh(), 5000);
+		return () => {
+			cancelled = true;
+			window.clearInterval(interval);
+		};
+	}, [getToken, league, season, eventCode]);
+
+	useEffect(() => {
+		if (!scoutingMatchKey) return;
+		let cancelled = false;
+		const renew = async () => {
+			try {
+				const token = await getToken();
+				const response = await fetch(`/api/events/${league}/${encodeURIComponent(season)}/${encodeURIComponent(eventCode)}`, {
+					method: "PUT",
+					headers: { "content-type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+					body: JSON.stringify({ action: "renew-match-scouting", matchKey: scoutingMatchKey }),
+				});
+				const data = await readResponse<{ locks?: { matchKey: string; red: MatchScoutingLocks["red"]; blue: MatchScoutingLocks["blue"] }[]; error?: string }>(response);
+				if (!response.ok || !data.locks) throw new Error(data.error || "Your scouting lock expired.");
+				if (!cancelled) setEventData((current) => current ? {
+					...current,
+					matches: current.matches.map((match) => ({
+						...match,
+						scoutingLocks: data.locks?.find((lock) => lock.matchKey === match.matchKey) || { red: null, blue: null },
+					})),
+				} : current);
+			} catch (renewError) {
+				if (!cancelled) {
+					setMatchScoutingError(renewError instanceof Error ? renewError.message : "Your scouting lock expired.");
+					setScoutingMatchKey(null);
+				}
+			}
+		};
+		const interval = window.setInterval(() => void renew(), 10000);
+		return () => {
+			cancelled = true;
+			window.clearInterval(interval);
+		};
+	}, [getToken, league, season, eventCode, scoutingMatchKey]);
 
 	useEffect(() => {
 		let cancelled = false;
@@ -255,6 +435,10 @@ export default function EventDetailPage() {
 					setMatchScoutingDrafts(Object.fromEntries(loaded.matches.flatMap((match) => match.teams.map((team) => [
 						scoutingDraftKey(match.matchKey, team),
 						scoutingDraftForTeam(match, team),
+					]))));
+					setRobotScoutingDrafts(Object.fromEntries(loaded.matches.flatMap((match) => match.teams.map((team) => [
+						scoutingDraftKey(match.matchKey, team),
+						robotScoutingDraftForTeam(match, team),
 					]))));
 					setMatchAllianceScoutingDrafts(Object.fromEntries(loaded.matches.flatMap((match) => (["red", "blue"] as const).map((alliance) => [
 						`${match.matchKey}:${alliance}`,
@@ -549,10 +733,212 @@ export default function EventDetailPage() {
 		showAllMatches || match.matchKey === selectedMatchKey || match.teams.some((number) => highlightedTeamNumbers.includes(number))
 	);
 
+	function startPitRobotEdit(robot?: PitRobot) {
+		setPitRobotEdit(pitRobotEditDraft(robot));
+		setPitRobotError("");
+	}
+
+	function applyScoutingLocks(locks: { matchKey: string; red: MatchScoutingLocks["red"]; blue: MatchScoutingLocks["blue"] }[]) {
+		setEventData((current) => current ? {
+			...current,
+			matches: current.matches.map((match) => ({
+				...match,
+				scoutingLocks: locks.find((lock) => lock.matchKey === match.matchKey) || { red: null, blue: null },
+			})),
+		} : current);
+	}
+
+	async function startScoutingMatch(match: EventMatch, mode: "red" | "blue" | "both") {
+		setMatchScoutingError("");
+		try {
+			const token = await getToken();
+			const response = await fetch(`/api/events/${league}/${encodeURIComponent(season)}/${encodeURIComponent(eventCode)}`, {
+				method: "PUT",
+				headers: { "content-type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+				body: JSON.stringify({ action: "claim-match-scouting", matchKey: match.matchKey, mode }),
+			});
+			const data = await readResponse<{ locks?: { matchKey: string; red: MatchScoutingLocks["red"]; blue: MatchScoutingLocks["blue"] }[]; error?: string }>(response);
+			if (!response.ok || !data.locks) throw new Error(data.error || "Could not start match scouting.");
+			applyScoutingLocks(data.locks);
+			setScoutingAllianceMode(mode);
+			setScoutingPendingMatchKey(null);
+			setScoutingMatchKey(match.matchKey);
+		} catch (claimError) {
+			setMatchScoutingError(claimError instanceof Error ? claimError.message : "Could not start match scouting.");
+		}
+	}
+
+	async function closeScoutingMatch() {
+		if (!scoutingMatchKey) return;
+		const matchKey = scoutingMatchKey;
+		setScoutingMatchKey(null);
+		setMatchScoutingError("");
+		try {
+			const token = await getToken();
+			const response = await fetch(`/api/events/${league}/${encodeURIComponent(season)}/${encodeURIComponent(eventCode)}`, {
+				method: "PUT",
+				headers: { "content-type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+				body: JSON.stringify({ action: "release-match-scouting", matchKey }),
+			});
+			const data = await readResponse<{ locks?: { matchKey: string; red: MatchScoutingLocks["red"]; blue: MatchScoutingLocks["blue"] }[]; error?: string }>(response);
+			if (!response.ok || !data.locks) throw new Error(data.error || "Could not release the scouting lock.");
+			applyScoutingLocks(data.locks);
+		} catch (releaseError) {
+			setMatchScoutingError(releaseError instanceof Error ? releaseError.message : "Could not release the scouting lock. It will expire automatically.");
+		}
+	}
+
+	async function savePitRobot(event: React.FormEvent<HTMLFormElement>) {
+		event.preventDefault();
+		if (!selectedPitTeam || !pitRobotEdit) return;
+		setPitRobotSaving(true);
+		setPitRobotError("");
+		try {
+			const token = await getToken();
+			const response = await fetch(`/api/teams/${encodeURIComponent(selectedPitTeam)}?${new URLSearchParams({ league: league.toLowerCase(), season })}`, {
+				method: "PUT",
+				headers: { "content-type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+				body: JSON.stringify({
+					field: "robot",
+					robotId: pitRobotEdit.robotId || undefined,
+					robotName: pitRobotEdit.name,
+					description: pitRobotEdit.description,
+					imageUrls: pitRobotEdit.imageUrls,
+					startMonth: pitRobotEdit.startMonth,
+					endMonth: pitRobotEdit.endMonth,
+					scoringCapabilities: pitRobotEdit.scoringCapabilities,
+				}),
+			});
+			const data = await readResponse<{ robots?: PitRobot[]; error?: string }>(response);
+			if (!response.ok || !data.robots) throw new Error(data.error || "Could not save robot profile.");
+			const eventDayUpdates = data.robots
+				.filter((robot) => robot.updatedAt && eventData?.event.startDate && eventData.event.endDate
+					&& robot.updatedAt.slice(0, 10) >= eventData.event.startDate.slice(0, 10)
+					&& robot.updatedAt.slice(0, 10) <= eventData.event.endDate.slice(0, 10))
+				.sort((first, second) => (second.updatedAt || "").localeCompare(first.updatedAt || ""));
+			setEventData((current) => current ? {
+				...current,
+				pitRobots: { ...current.pitRobots, [selectedPitTeam]: data.robots || [] },
+				pitScouting: {
+					...current.pitScouting,
+					[selectedPitTeam]: {
+						scouted: eventDayUpdates.length > 0,
+						updatedBy: eventDayUpdates[0]?.updatedBy || null,
+						updatedAt: eventDayUpdates[0]?.updatedAt || null,
+					},
+				},
+			} : current);
+			setPitRobotEdit(null);
+		} catch (saveError) {
+			setPitRobotError(saveError instanceof Error ? saveError.message : "Could not save robot profile.");
+		} finally {
+			setPitRobotSaving(false);
+		}
+	}
+
+	async function saveAllianceRobots(match: EventMatch, alliance: "red" | "blue"): Promise<boolean> {
+		const key = `${match.matchKey}:${alliance}`;
+		const teamNumbers = alliance === "red" ? match.redTeams : match.blueTeams;
+		const existingTips = match.scouting.find((record) => teamNumbers.includes(record.teamNumber));
+		const allianceTips = allianceTipDrafts[key] || {
+			auto: existingTips?.autoAllianceTips ?? 0,
+			teleop: existingTips?.teleopAllianceTips ?? 0,
+		};
+		const robots = teamNumbers.map((team) => ({
+			teamNumber: team,
+			...(robotScoutingDrafts[scoutingDraftKey(match.matchKey, team)] || robotScoutingDraftForTeam(match, team)),
+		}));
+		setSavingAlliances((current) => ({ ...current, [key]: true }));
+		setMatchScoutingError("");
+		try {
+			const token = await getToken();
+			const response = await fetch(`/api/events/${league}/${encodeURIComponent(season)}/${encodeURIComponent(eventCode)}`, {
+				method: "PUT",
+				headers: { "content-type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+				body: JSON.stringify({
+					action: "alliance-robot-scouting", matchKey: match.matchKey, alliance, robots,
+					autoAllianceTips: allianceTips.auto, teleopAllianceTips: allianceTips.teleop,
+				}),
+			});
+			const data = await readResponse<{ records?: (RobotScoutingDraft & { teamNumber: string; autoAllianceTips: number; teleopAllianceTips: number; updatedBy: string; updatedAt: string })[]; error?: string }>(response);
+			if (!response.ok || !data.records) throw new Error(data.error || "Could not save alliance robot scouting.");
+			const savedRecords = data.records;
+			setEventData((current) => current ? {
+				...current,
+				matches: current.matches.map((item) => item.matchKey === match.matchKey ? {
+					...item,
+					scouting: [
+						...item.scouting.filter((entry) => !savedRecords.some((record) => record.teamNumber === entry.teamNumber)),
+						...savedRecords.map((record) => {
+							const previous = item.scouting.find((entry) => entry.teamNumber === record.teamNumber);
+							return {
+								teamNumber: record.teamNumber,
+								flower: previous?.flower ?? null,
+								pollen: previous?.pollen ?? null,
+								nectar: previous?.nectar ?? null,
+								autoPollen: record.autoPollen,
+								autoNectar: record.autoNectar,
+								teleopPollen: record.teleopPollen,
+								teleopNectar: record.teleopNectar,
+								autoLeft: record.autoLeft,
+								autoParked: record.autoParked,
+								endgameParked: record.endgameParked,
+								allianceTips: previous?.allianceTips ?? null,
+								allianceAutoPoints: previous?.allianceAutoPoints ?? null,
+								autoAllianceTips: record.autoAllianceTips,
+								teleopAllianceTips: record.teleopAllianceTips,
+								additionalNotes: previous?.additionalNotes || "",
+								updatedBy: record.updatedBy,
+								updatedAt: record.updatedAt,
+							};
+						}),
+					],
+				} : item),
+			} : current);
+			setRobotScoutingDrafts((drafts) => ({
+				...drafts,
+				...Object.fromEntries(savedRecords.map((record) => [
+					scoutingDraftKey(match.matchKey, record.teamNumber),
+					{
+						autoPollen: record.autoPollen,
+						autoNectar: record.autoNectar,
+						teleopPollen: record.teleopPollen,
+						teleopNectar: record.teleopNectar,
+						autoLeft: record.autoLeft,
+						autoParked: record.autoParked,
+						endgameParked: record.endgameParked,
+					},
+				])),
+			}));
+			return true;
+		} catch (saveError) {
+			setMatchScoutingError(saveError instanceof Error ? saveError.message : "Could not save alliance robot scouting.");
+			return false;
+		} finally {
+			setSavingAlliances((current) => ({ ...current, [key]: false }));
+		}
+	}
+
+	async function finishScoutingMatch(match: EventMatch) {
+		if (finishingScouting) return;
+		setFinishingScouting(true);
+		const alliances = scoutingAllianceMode === "both"
+			? ["blue", "red"] as const
+			: [scoutingAllianceMode] as const;
+		for (const alliance of alliances) {
+			if (!await saveAllianceRobots(match, alliance)) {
+				setFinishingScouting(false);
+				return;
+			}
+		}
+		await closeScoutingMatch();
+		setFinishingScouting(false);
+	}
+
 	return (
 		<Protected requireOrganization={false}>
 			<main className="home-shell">
-				<TopNavigation />
+				<TopNavigation currentPage={activeTab === "pit" ? "pit" : activeTab === "match" ? "match" : undefined} />
 				<div className="event-detail-page">
 					<a className="event-back-link" href={returnTo}>← Back</a>
 					{loading && <p className="event-page-status" aria-busy="true">Loading event...</p>}
@@ -573,6 +959,10 @@ export default function EventDetailPage() {
 							>
 								{savingAttendance ? "Saving..." : goingToScout ? "You're scouting this event · Remove" : "＋ I'm going to scout this event"}
 							</button>
+							{eventData.canAddNotes && <button className={`event-active-toggle${eventData.isActiveEvent ? " is-active" : ""}`} type="button" disabled={saving}
+								onClick={() => void save({ action: "set-active-event", eventName: eventData.event.name }).catch(() => undefined)}>
+								{eventData.isActiveEvent ? "✓ Active scouting event" : "Set as active scouting event"}
+							</button>}
 							{attendanceError && <p className="lookup-error" role="alert">{attendanceError}</p>}
 							{eventData.photosUrl ? <div className="event-photo-actions">
 								<a className="event-photos-button" href={eventData.photosUrl} target="_blank" rel="noreferrer"><PhotoIcon /> Photos</a>
@@ -580,6 +970,15 @@ export default function EventDetailPage() {
 							</div> : eventData.canAddNotes && <button className="event-add-photo-link" type="button" onClick={() => void editPhotosLink()}>＋ Add photos link</button>}
 						</header>
 						{eventData.warning && <p className="lookup-warning" role="status">{eventData.warning}</p>}
+						<div className="event-workspace-tabs" role="tablist" aria-label="Event scouting">
+							{([
+								["overview", "Event overview"],
+								["pit", "Pit Scouting"],
+								["match", "Match Scouting"],
+							] as const).map(([tab, label]) => <button key={tab} type="button" role="tab" aria-selected={activeTab === tab}
+								className={activeTab === tab ? "active" : ""} onClick={() => setActiveTab(tab)}>{label}</button>)}
+						</div>
+						<div hidden={activeTab !== "overview"}>
 						<div className="event-detail-grid">
 							<section className="event-roster" aria-labelledby="event-roster-heading">
 								<details className="event-mobile-disclosure" key={isMobile ? "mobile" : "desktop"} open={!isMobile}>
@@ -885,11 +1284,280 @@ export default function EventDetailPage() {
 								})}</div> : <p className="empty-event-results">{eventData.matches.length ? "No qualification matches featuring your account teams are available." : "No qualification matches are available for this event."}</p>}
 							</details>
 						</section>
+						</div>
+						{activeTab === "pit" && <section className="pit-scouting-panel" aria-labelledby="pit-scouting-heading">
+							<header className="pit-scouting-heading">
+								<div><p className="section-kicker">Robot profiles</p><h2 id="pit-scouting-heading">Pit Scouting</h2></div>
+								<p>A team counts as scouted when a robot profile was updated during this event. Most recent event-day editor is shown.</p>
+							</header>
+							{eventData.teams.length ? <div className="pit-scouting-team-list">{eventData.teams.map((team) => {
+								const scouting = eventData.pitScouting[team.number];
+								const robots = eventData.pitRobots[team.number] || [];
+								return <button className="pit-scouting-team-card" key={team.number} type="button" onClick={() => {
+									setSelectedPitTeam(team.number);
+									setPitRobotEdit(null);
+									setPitRobotError("");
+								}}>
+									<span className="pit-team-card-heading"><strong>{league} {team.number}</strong>{team.name && <span>{team.name}</span>}</span>
+									<span className="pit-team-card-robot">{robots.find((robot) => !robot.endMonth)?.name || robots[0]?.name || "No profile yet"}</span>
+									<span className="pit-team-card-status"><span className={`pit-scouting-status${scouting?.scouted ? " is-scouted" : ""}`}>{scouting?.scouted ? "Scouted" : "Not scouted"}</span></span>
+									<span className="pit-team-card-attribution">{scouting?.updatedBy ? `Scouted by ${scouting.updatedBy}` : "Not scouted at this event"}</span>
+									<span className="pit-team-card-updated">{scouting?.updatedAt ? new Date(scouting.updatedAt).toLocaleString() : "Click to view and edit robot profile"}</span>
+								</button>;
+							})}</div> : <p className="empty-event-results">No teams are listed for this event.</p>}
+							{selectedPitTeam && <dialog open className="pit-robot-dialog" aria-label={`Team ${selectedPitTeam} robot profiles`} onClick={(event) => {
+								if (event.target === event.currentTarget) {
+									setSelectedPitTeam(null);
+									setPitRobotEdit(null);
+								}
+							}}>
+								<article>
+									<header><div><p className="section-kicker">{league} {selectedPitTeam}</p><h2>{eventData.teams.find((team) => team.number === selectedPitTeam)?.name || `Team ${selectedPitTeam}`}</h2></div>
+										<button type="button" aria-label="Close robot profiles" onClick={() => {
+											setSelectedPitTeam(null);
+											setPitRobotEdit(null);
+										}}>×</button></header>
+									{(eventData.pitRobots[selectedPitTeam] || []).map((robot) => <section className="pit-robot-card" key={robot.id}>
+										{pitRobotEdit?.robotId === robot.id
+											? <PitRobotEditor draft={pitRobotEdit} onChange={(next) => setPitRobotEdit(next)}
+												onSubmit={savePitRobot} onCancel={() => { setPitRobotEdit(null); setPitRobotError(""); }}
+												saving={pitRobotSaving} error={pitRobotError} showCapabilities={league === "FTC" && season === "2026"} />
+											: <>
+												<header><h3>{robot.name || "Unnamed robot"}{robot.endMonth ? <small> · Retired</small> : <small> · Current</small>}</h3>
+													<button className="pit-robot-edit-button" type="button" onClick={() => startPitRobotEdit(robot)}>Edit robot</button></header>
+												<p>{robot.description || "No robot description added."}</p>
+												{robot.imageUrls.length > 0 && <div className="pit-robot-images">{robot.imageUrls.map((image, index) => <img src={image.url} alt={`${robot.name || "Robot"} photo ${index + 1}`} key={`${robot.id}-${index}`} />)}</div>}
+												<div className="pit-robot-details"><span>Built {robot.startMonth || "not recorded"}</span>
+													<span>Last updated {robot.updatedAt ? new Date(robot.updatedAt).toLocaleString() : "Not updated"}</span>
+													{robot.updatedBy && <span>By {robot.updatedBy}</span>}
+												</div>
+												{robot.autos.length > 0 && <div className="pit-robot-autos"><h4>Autonomous routines</h4>{robot.autos.map((auto) => <span key={auto.id}>{auto.name || "Unnamed auto"} · {auto.alliance}{auto.score === null ? "" : ` · ${auto.score} pts`}</span>)}</div>}
+												<div className="pit-robot-capabilities">
+													{Object.entries(robot.scoringCapabilities).filter(([, value]) => value === true || typeof value === "string")
+														.map(([name, value]) => <span key={name}>{name.replace(/[A-Z]/g, (letter) => ` ${letter.toLowerCase()}`)}: {String(value)}</span>)}
+												</div>
+											</>}
+									</section>)}
+									{!(eventData.pitRobots[selectedPitTeam] || []).length && <p className="empty-event-results">This team has no robot profiles yet.</p>}
+									{pitRobotEdit?.robotId === null
+										? <PitRobotEditor draft={pitRobotEdit} onChange={(next) => setPitRobotEdit(next)}
+											onSubmit={savePitRobot} onCancel={() => { setPitRobotEdit(null); setPitRobotError(""); }}
+											saving={pitRobotSaving} error={pitRobotError} showCapabilities={league === "FTC" && season === "2026"} />
+										: !(eventData.pitRobots[selectedPitTeam] || []).length
+											? <button className="search-button pit-robot-create-button" type="button" onClick={() => startPitRobotEdit()}>Create robot profile</button>
+											: null}
+								</article>
+							</dialog>}
+						</section>}
+						{activeTab === "match" && <section className="match-scouting-panel" aria-labelledby="match-scouting-heading">
+							<header className="pit-scouting-heading">
+								<div><p className="section-kicker">Qualification schedule</p><h2 id="match-scouting-heading">Match Scouting</h2></div>
+								<p>Choose any qualification to record robot performance. Results and scores are shown when FIRST publishes them.</p>
+							</header>
+							{eventData.matches.length ? <div className="match-scouting-match-list">
+								{eventData.matches.map((match) => <article className={`match-scouting-match${match.completed ? " is-completed" : ""}`} key={match.matchKey}>
+									<header><h3>Qualification {match.qualificationNumber}</h3><span>{match.completed ? "Final" : matchTimeLabel(match.scheduledTime)}</span></header>
+									<div className="match-scouting-result">
+										<div className="match-scouting-result-alliance match-scouting-blue"><span>Blue</span><strong>{match.blueScore === null ? "—" : match.blueScore}</strong><small>{match.blueTeams.join(" · ") || "Teams TBD"}</small></div>
+										<div className="match-scouting-result-alliance match-scouting-red"><span>Red</span><strong>{match.redScore === null ? "—" : match.redScore}</strong><small>{match.redTeams.join(" · ") || "Teams TBD"}</small></div>
+									</div>
+									<p className="match-scouting-status">{match.completed ? "Match complete" : "Awaiting results"}</p>
+									<div className="match-scouting-active-scouts">
+										{match.scoutingLocks.red && <span>{match.scoutingLocks.red.displayName} is scouting {match.scoutingLocks.red.mode === "both" ? "both alliances" : "red"}</span>}
+										{match.scoutingLocks.blue && match.scoutingLocks.blue.mode !== "both" && <span>{match.scoutingLocks.blue.displayName} is scouting blue</span>}
+										{!match.scoutingLocks.red && !match.scoutingLocks.blue && <span>No one is scouting this match</span>}
+									</div>
+									<button className="match-scouting-open" type="button" onClick={() => {
+										setScoutingPendingMatchKey(match.matchKey);
+										setMatchScoutingError("");
+									}}>{match.scouting.length ? "Scout / edit match" : "Scout this match"}</button>
+								</article>)}</div> : <p className="empty-event-results">No qualification matches are available for this event.</p>}
+							{(scoutingPendingMatchKey || scoutingMatchKey) && eventData.matches.map((match) => match.matchKey === (scoutingPendingMatchKey || scoutingMatchKey)
+								? <MatchScoutingDialog key={match.matchKey} match={match} started={match.matchKey === scoutingMatchKey}
+									allianceMode={scoutingAllianceMode}
+									drafts={robotScoutingDrafts}
+									allianceTipDrafts={allianceTipDrafts}
+									onDraftChange={(teamNumber, nextDraft) => setRobotScoutingDrafts((drafts) => ({
+										...drafts, [scoutingDraftKey(match.matchKey, teamNumber)]: nextDraft,
+									}))}
+									onAllianceTipsChange={(alliance, tips) => setAllianceTipDrafts((current) => ({
+										...current, [`${match.matchKey}:${alliance}`]: tips,
+									}))}
+									saving={savingAlliances} finishing={finishingScouting} error={matchScoutingError} locks={match.scoutingLocks}
+									onClose={() => {
+										if (match.matchKey === scoutingMatchKey) void closeScoutingMatch();
+										else setScoutingPendingMatchKey(null);
+									}}
+									onStart={(mode) => void startScoutingMatch(match, mode)}
+									onDone={() => void finishScoutingMatch(match)} />
+								: null)}
+						</section>}
 					</>}
 				</div>
 			</main>
 		</Protected>
 	);
+}
+
+function PitRobotEditor({ draft, onChange, onSubmit, onCancel, saving, error, showCapabilities }: {
+	draft: PitRobotEditDraft;
+	onChange: (draft: PitRobotEditDraft) => void;
+	onSubmit: (event: React.FormEvent<HTMLFormElement>) => void;
+	onCancel: () => void;
+	saving: boolean;
+	error: string;
+	showCapabilities: boolean;
+}) {
+	function updateCapabilities(patch: Partial<PitRobotCapabilities>) {
+		onChange({ ...draft, scoringCapabilities: { ...draft.scoringCapabilities, ...patch } });
+	}
+
+	return <form className="pit-robot-edit-form" onSubmit={onSubmit}>
+		<h3>{draft.robotId ? "Edit robot profile" : "Create a robot profile"}</h3>
+		<label>Robot name<input maxLength={120} value={draft.name} onChange={(event) => onChange({ ...draft, name: event.target.value })} /></label>
+		<label>First built<input type="month" value={draft.startMonth} onChange={(event) => onChange({ ...draft, startMonth: event.target.value })} /></label>
+		<label>Retired<input type="month" value={draft.endMonth} onChange={(event) => onChange({ ...draft, endMonth: event.target.value })} /></label>
+		<label>Robot description<textarea maxLength={2000} rows={4} value={draft.description} onChange={(event) => onChange({ ...draft, description: event.target.value })} /></label>
+		{showCapabilities && <fieldset className="pit-robot-capability-editor">
+			<legend>2026–27 scoring capabilities</legend>
+			<label><input type="checkbox" checked={draft.scoringCapabilities.flower} onChange={(event) => updateCapabilities({ flower: event.target.checked })} /> Scores flowers</label>
+			{draft.scoringCapabilities.flower && <div className="pit-robot-capability-options">
+				{(["Take from", "Input into"] as const).map((action) => <label key={action}><input type="checkbox" checked={draft.scoringCapabilities.flowerActions.includes(action)} onChange={(event) => {
+					const flowerActions = event.target.checked
+						? [...draft.scoringCapabilities.flowerActions, action]
+						: draft.scoringCapabilities.flowerActions.filter((savedAction) => savedAction !== action);
+					updateCapabilities({ flowerActions });
+				}} />{action}</label>)}
+			</div>}
+			<label><input type="checkbox" checked={draft.scoringCapabilities.hive} onChange={(event) => updateCapabilities({
+				hive: event.target.checked,
+				...(!event.target.checked ? { hivePosition: null, hiveShooterType: null } : {}),
+			})} /> Scores in the hive</label>
+			{draft.scoringCapabilities.hive && <>
+				<label>Hive position<select value={draft.scoringCapabilities.hivePosition || ""} onChange={(event) => updateCapabilities({
+					hivePosition: event.target.value === "Underhand" || event.target.value === "Overhand" ? event.target.value : null,
+					hiveShooterType: null,
+				})}>
+					<option value="">Choose position</option><option value="Underhand">Underhand</option><option value="Overhand">Overhand</option>
+				</select></label>
+				{draft.scoringCapabilities.hivePosition && <label>Shooter type<select value={draft.scoringCapabilities.hiveShooterType || ""} onChange={(event) => updateCapabilities({
+					hiveShooterType: event.target.value === "Fixed" || event.target.value === "Dynamic" ? event.target.value : null,
+				})}>
+					<option value="">Choose type</option><option value="Fixed">Fixed</option><option value="Dynamic">Dynamic</option>
+				</select></label>}
+			</>}
+		</fieldset>}
+		{error && <p className="lookup-error" role="alert">{error}</p>}
+		<div className="pit-robot-edit-actions">
+			<button className="search-button" type="submit" disabled={saving}>{saving ? "Saving..." : draft.robotId ? "Save robot profile" : "Create robot profile"}</button>
+			<button type="button" disabled={saving} onClick={onCancel}>Cancel</button>
+		</div>
+	</form>;
+}
+
+function MatchScoutingDialog({ match, started, allianceMode, drafts, allianceTipDrafts, onDraftChange, onAllianceTipsChange, saving, finishing, error, locks, onClose, onStart, onDone }: {
+	match: EventMatch;
+	started: boolean;
+	allianceMode: "blue" | "red" | "both";
+	drafts: Record<string, RobotScoutingDraft>;
+	allianceTipDrafts: Record<string, { auto: number; teleop: number }>;
+	onDraftChange: (teamNumber: string, draft: RobotScoutingDraft) => void;
+	onAllianceTipsChange: (alliance: "red" | "blue", tips: { auto: number; teleop: number }) => void;
+	saving: Record<string, boolean>;
+	finishing: boolean;
+	error: string;
+	locks: MatchScoutingLocks;
+	onClose: () => void;
+	onStart: (mode: "blue" | "red" | "both") => void;
+	onDone: () => void;
+}) {
+	return <dialog open className="match-scouting-dialog" aria-label={`Scout qualification ${match.qualificationNumber}`} onClick={(event) => {
+		if (event.target === event.currentTarget) onClose();
+	}}>
+		<article>
+			<header><div><p className="section-kicker">Match scouting</p><h2>Qualification {match.qualificationNumber}</h2></div>
+				<button type="button" aria-label="Close match scouting" onClick={onClose}>×</button></header>
+			<p className="match-scouting-dialog-result">
+				Blue {match.blueScore === null ? "—" : match.blueScore} · Red {match.redScore === null ? "—" : match.redScore}
+			</p>
+			{!started ? <>
+				<p className="match-scouting-lock-instructions">Choose which alliance you’re scouting. A live lock prevents another scout from editing the same side.</p>
+				<div className="match-scouting-lock-options">
+					{(["both", "blue", "red"] as const).map((mode) => {
+						const isBlocked = mode === "both"
+							? Boolean((locks.red && !locks.red.isMine) || (locks.blue && !locks.blue.isMine))
+							: mode === "red" ? Boolean(locks.red && !locks.red.isMine) : Boolean(locks.blue && !locks.blue.isMine);
+						return <button className={`match-scouting-choice match-scouting-choice-${mode}`} type="button" key={mode} disabled={isBlocked} onClick={() => onStart(mode)}>
+							{mode === "both" ? "Scout both" : `Scout ${mode}`}
+						</button>;
+					})}
+				</div>
+				<div className="match-scouting-active-scouts">
+					{locks.red && <span>{locks.red.displayName} is scouting {locks.red.mode === "both" ? "both alliances" : "red"}</span>}
+					{locks.blue && locks.blue.mode !== "both" && <span>{locks.blue.displayName} is scouting blue</span>}
+					{!locks.red && !locks.blue && <span>No one is scouting this match</span>}
+				</div>
+				{error && <p className="lookup-error" role="alert">{error}</p>}
+			</> : <>
+			<p className="match-scouting-lock-instructions">You’re scouting {allianceMode === "both" ? "both alliances" : `${allianceMode} alliance`}.</p>
+			{error && <p className="lookup-error" role="alert">{error}</p>}
+			<div className="match-scouting-modal-sides">
+				{(["blue", "red"] as const).filter((alliance) => allianceMode === "both" || allianceMode === alliance).map((alliance) => {
+					const teamNumbers = alliance === "blue" ? match.blueTeams : match.redTeams;
+					const existingTips = match.scouting.find((record) => teamNumbers.includes(record.teamNumber));
+					const allianceTips = allianceTipDrafts[`${match.matchKey}:${alliance}`] || {
+						auto: existingTips?.autoAllianceTips ?? 0,
+						teleop: existingTips?.teleopAllianceTips ?? 0,
+					};
+					return <section className={`match-scouting-modal-side match-scouting-${alliance}`} key={alliance}>
+						<header><h3>{alliance} alliance</h3><span>{teamNumbers.join(" · ") || "No teams assigned"}</span></header>
+						<h4>Alliance tips</h4>
+						<div className="match-scouting-counters">
+							<CountControl label="Auto alliance tips" value={allianceTips.auto} onChange={(value) => onAllianceTipsChange(alliance, { ...allianceTips, auto: value })} />
+							<CountControl label="TeleOp alliance tips" value={allianceTips.teleop} onChange={(value) => onAllianceTipsChange(alliance, { ...allianceTips, teleop: value })} />
+						</div>
+						{teamNumbers.map((team) => {
+							const key = scoutingDraftKey(match.matchKey, team);
+							const draft = drafts[key] || robotScoutingDraftForTeam(match, team);
+							const update = (patch: Partial<RobotScoutingDraft>) => onDraftChange(team, { ...draft, ...patch });
+							return <div className="match-scouting-robot" key={team}>
+								<h4>Team {team}</h4>
+								<div className="match-scouting-counters">
+									<CountControl label="Auto pollen" value={draft.autoPollen} onChange={(value) => update({ autoPollen: value })} />
+									<CountControl label="Auto nectar" value={draft.autoNectar} onChange={(value) => update({ autoNectar: value })} />
+									<CountControl label="TeleOp pollen" value={draft.teleopPollen} onChange={(value) => update({ teleopPollen: value })} />
+									<CountControl label="TeleOp nectar" value={draft.teleopNectar} onChange={(value) => update({ teleopNectar: value })} />
+								</div>
+								<div className="match-scouting-toggles">
+									<ScoutingToggle label="Left in Auto" value={draft.autoLeft} onChange={(value) => update({ autoLeft: value })} />
+									<ScoutingToggle label="Parked in Auto" value={draft.autoParked} onChange={(value) => update({ autoParked: value })} />
+									<ScoutingToggle label="Parked in Endgame" value={draft.endgameParked} onChange={(value) => update({ endgameParked: value })} />
+								</div>
+							</div>;
+						})}
+					</section>;
+				})}
+			</div>
+			<button className="match-scouting-done" type="button" disabled={finishing || Object.values(saving).some(Boolean)} onClick={onDone}>
+				{finishing ? "Saving..." : "Done"}
+			</button>
+			</>}
+		</article>
+	</dialog>;
+}
+
+function CountControl({ label, value, onChange }: { label: string; value: number; onChange: (value: number) => void }) {
+	return <div className="match-scouting-counter">
+		<span>{label}</span>
+		<div><button type="button" aria-label={`Decrease ${label}`} disabled={value <= 0} onClick={() => onChange(Math.max(0, value - 1))}>−</button>
+			<output aria-label={`${label} count`}>{value}</output>
+			<button type="button" aria-label={`Increase ${label}`} disabled={value >= 10000} onClick={() => onChange(Math.min(10000, value + 1))}>+</button></div>
+	</div>;
+}
+
+function ScoutingToggle({ label, value, onChange }: { label: string; value: boolean; onChange: (value: boolean) => void }) {
+	return <button className={`match-scouting-toggle${value ? " is-selected" : ""}`} type="button" aria-pressed={value}
+		onClick={() => onChange(!value)}><span>{label}</span><strong>{value ? "Yes" : "No"}</strong></button>;
 }
 
 function SearchIcon() {

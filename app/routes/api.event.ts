@@ -17,11 +17,32 @@ type EventMatchScoutingRecord = {
 	flower: number | null;
 	pollen: number | null;
 	nectar: number | null;
+	autoPollen: number | null;
+	autoNectar: number | null;
+	teleopPollen: number | null;
+	teleopNectar: number | null;
+	autoLeft: boolean | null;
+	autoParked: boolean | null;
+	endgameParked: boolean | null;
 	allianceTips?: number | null;
 	allianceAutoPoints?: number | null;
+	autoAllianceTips?: number | null;
+	teleopAllianceTips?: number | null;
 	additionalNotes: string;
 	updatedBy: string;
 	updatedAt: string;
+};
+type PitRobot = {
+	id: string;
+	name: string;
+	description: string;
+	imageUrls: { id: string; url: string }[];
+	startMonth: string;
+	endMonth: string | null;
+	scoringCapabilities: Record<string, unknown>;
+	autos: EventAuto[];
+	updatedAt: string | null;
+	updatedBy: string | null;
 };
 type EventMatchAllianceScouting = {
 	alliance: "red" | "blue";
@@ -29,6 +50,11 @@ type EventMatchAllianceScouting = {
 	allianceAutoPoints: number | null;
 	updatedBy: string;
 	updatedAt: string;
+};
+type MatchScoutingLockRecord = {
+	matchKey: string;
+	red: { displayName: string; mode: "red" | "both"; isMine: boolean } | null;
+	blue: { displayName: string; mode: "blue" | "both"; isMine: boolean } | null;
 };
 type CompatibilityWeights = {
 	flowerCapability: number;
@@ -91,6 +117,18 @@ function json(data: unknown, status = 200) {
 	return new Response(JSON.stringify(data), {
 		status,
 		headers: { "content-type": "application/json; charset=utf-8", "cache-control": "private, no-store" },
+	});
+}
+
+function parseRobotImageUrls(value: string) {
+	const parsed: unknown = JSON.parse(value);
+	if (!Array.isArray(parsed)) throw new Error("Robot image data is invalid.");
+	return parsed.flatMap((image, index) => {
+		if (typeof image === "string") return [{ id: `legacy-${index}`, url: image }];
+		if (typeof image === "object" && image !== null && "url" in image && typeof image.url === "string") {
+			return [{ id: "id" in image && typeof image.id === "string" ? image.id : `legacy-${index}`, url: image.url }];
+		}
+		throw new Error("Robot image data is invalid.");
 	});
 }
 
@@ -365,6 +403,45 @@ function buildMatchPredictions(
 	});
 }
 
+async function getActiveScoutingLocks(
+	db: D1Database,
+	league: string,
+	season: string,
+	eventCode: string,
+	currentUserId: string,
+): Promise<MatchScoutingLockRecord[]> {
+	const rows = await db.prepare(`SELECT match_key,
+		CASE WHEN red_expires_at > CURRENT_TIMESTAMP THEN red_user_id ELSE NULL END AS red_user_id,
+		CASE WHEN red_expires_at > CURRENT_TIMESTAMP THEN red_account_name ELSE NULL END AS red_account_name,
+		CASE WHEN red_expires_at > CURRENT_TIMESTAMP THEN red_mode ELSE NULL END AS red_mode,
+		CASE WHEN blue_expires_at > CURRENT_TIMESTAMP THEN blue_user_id ELSE NULL END AS blue_user_id,
+		CASE WHEN blue_expires_at > CURRENT_TIMESTAMP THEN blue_account_name ELSE NULL END AS blue_account_name,
+		CASE WHEN blue_expires_at > CURRENT_TIMESTAMP THEN blue_mode ELSE NULL END AS blue_mode
+		FROM event_match_2026_scouting_locks
+		WHERE league = ? AND season = ? AND event_code = ?
+			AND (red_expires_at > CURRENT_TIMESTAMP OR blue_expires_at > CURRENT_TIMESTAMP)
+		ORDER BY match_key`)
+		.bind(league, season, eventCode)
+		.all<{
+			match_key: string;
+			red_user_id: string | null;
+			red_account_name: string | null;
+			red_mode: "red" | "both" | null;
+			blue_user_id: string | null;
+			blue_account_name: string | null;
+			blue_mode: "blue" | "both" | null;
+		}>();
+	return rows.results.map((row) => ({
+		matchKey: row.match_key,
+		red: row.red_user_id && row.red_account_name && row.red_mode
+			? { displayName: row.red_account_name, mode: row.red_mode, isMine: row.red_user_id === currentUserId }
+			: null,
+		blue: row.blue_user_id && row.blue_account_name && row.blue_mode
+			? { displayName: row.blue_account_name, mode: row.blue_mode, isMine: row.blue_user_id === currentUserId }
+			: null,
+	}));
+}
+
 export async function loader({ request, params, context }: Route.LoaderArgs) {
 	const env = context.get(cloudflareContext).env as EventEnv;
 	if (!env.CLERK_SECRET_KEY) return json({ error: "Server authentication is not configured." }, 503);
@@ -484,9 +561,21 @@ export async function loader({ request, params, context }: Route.LoaderArgs) {
 			.bind(league, season, eventCode).all<{ team_number: string; team_name: string }>(),
 		env.SCOUTING_DB.prepare("SELECT weights FROM compatibility_settings WHERE id = 'global'")
 			.first<{ weights: string }>(),
-		env.SCOUTING_DB.prepare("SELECT id, team_number, name, autos, start_month, created_at, scoring_capabilities FROM robot_entries WHERE season = ? AND end_month IS NULL ORDER BY start_month DESC, created_at DESC")
-			.bind(season).all<{ id: string; team_number: string; name: string; autos: string; start_month: string; created_at: string; scoring_capabilities: string }>(),
+		env.SCOUTING_DB.prepare(`SELECT id, team_number, name, description, image_urls, autos, start_month, end_month,
+			created_at, scoring_capabilities, updated_at, updated_by_account_name
+			FROM robot_entries WHERE season = ? ORDER BY start_month DESC, created_at DESC`)
+			.bind(season).all<{
+				id: string; team_number: string; name: string; description: string; image_urls: string; autos: string;
+				start_month: string; end_month: string | null; created_at: string; scoring_capabilities: string;
+				updated_at: string | null; updated_by_account_name: string | null;
+			}>(),
 	]);
+	const activeEvent = organization ? await env.SCOUTING_DB.prepare(
+		"SELECT league, season, event_code FROM active_events WHERE organization_id = ?",
+	).bind(organizationId).first<{ league: string; season: string; event_code: string }>() : null;
+	const organizationTeams = organization ? await env.SCOUTING_DB.prepare(
+		"SELECT team_number FROM organization_teams WHERE organization_id = ? AND league = ? ORDER BY team_number",
+	).bind(organizationId, league).all<{ team_number: string }>() : { results: [] };
 	let eventNoteDocuments: Record<string, AttributedNoteDocument & { updatedBy: string; updatedByAccountName: string; updatedAt: string }> = {};
 	let eventNotesMigrationPending = false;
 	if (organization) try {
@@ -554,16 +643,26 @@ export async function loader({ request, params, context }: Route.LoaderArgs) {
 		flower: number | null;
 		pollen: number | null;
 		nectar: number | null;
+		auto_pollen: number | null;
+		auto_nectar: number | null;
+		teleop_pollen: number | null;
+		teleop_nectar: number | null;
+		auto_left: number | null;
+		auto_parked: number | null;
+		endgame_parked: number | null;
 		alliance_tips: number | null;
 		alliance_auto_points: number | null;
+		auto_alliance_tips?: number | null;
+		teleop_alliance_tips?: number | null;
 		additional_notes: string;
 		updated_by_account_name: string;
 		updated_at: string;
 	}[] } = { results: [] };
 	let matchScoutingMigrationPending = false;
 	if (league === "FTC" && season === "2026" && organization) try {
-		matchScouting = await env.SCOUTING_DB.prepare(`SELECT match_key, team_number, flower, pollen, nectar, alliance_tips, alliance_auto_points,
-			additional_notes, updated_by_account_name, updated_at
+		matchScouting = await env.SCOUTING_DB.prepare(`SELECT match_key, team_number, flower, pollen, nectar,
+			auto_pollen, auto_nectar, teleop_pollen, teleop_nectar, auto_left, auto_parked, endgame_parked,
+			alliance_tips, alliance_auto_points, additional_notes, updated_by_account_name, updated_at
 			FROM event_match_2026_scouting WHERE organization_id = ? AND league = ? AND season = ? AND event_code = ?
 			ORDER BY match_key, team_number`)
 			.bind(organizationId, league, season, eventCode)
@@ -573,6 +672,13 @@ export async function loader({ request, params, context }: Route.LoaderArgs) {
 				flower: number | null;
 				pollen: number | null;
 				nectar: number | null;
+				auto_pollen: number | null;
+				auto_nectar: number | null;
+				teleop_pollen: number | null;
+				teleop_nectar: number | null;
+				auto_left: number | null;
+				auto_parked: number | null;
+				endgame_parked: number | null;
 				alliance_tips: number | null;
 				alliance_auto_points: number | null;
 				additional_notes: string;
@@ -587,7 +693,7 @@ export async function loader({ request, params, context }: Route.LoaderArgs) {
 				message: "2026–27 FTC match scouting is unavailable because its migration has not been applied",
 				migration: "0026_2026_27_match_scouting.sql",
 			}));
-		} else if (/no such column:\s*nectar/i.test(error.message)) {
+		} else if (/no such column:\s*(nectar|auto_pollen|auto_nectar|teleop_pollen|teleop_nectar|auto_left|auto_parked|endgame_parked)/i.test(error.message)) {
 			try {
 				const legacyRecords = await env.SCOUTING_DB.prepare(`SELECT match_key, team_number, flower, pollen, alliance_tips, alliance_auto_points,
 					additional_notes, updated_by_account_name, updated_at
@@ -595,18 +701,89 @@ export async function loader({ request, params, context }: Route.LoaderArgs) {
 					ORDER BY match_key, team_number`)
 					.bind(organizationId, league, season, eventCode)
 					.all<Omit<(typeof matchScouting.results)[number], "nectar">>();
-				matchScouting = { results: legacyRecords.results.map((record) => ({ ...record, nectar: null })) };
+				matchScouting = { results: legacyRecords.results.map((record) => ({
+					...record,
+					nectar: "nectar" in record ? record.nectar as number | null : null,
+					auto_pollen: null,
+					auto_nectar: null,
+					teleop_pollen: null,
+					teleop_nectar: null,
+					auto_left: null,
+					auto_parked: null,
+					endgame_parked: null,
+				})) };
 			} catch {
 				throw error;
 			}
 			matchScoutingMigrationPending = true;
 			console.error(JSON.stringify({
-				message: "Nectar scouting is unavailable because its migration has not been applied",
-				migration: "0027_2026_27_nectar_and_alliance_scouting.sql",
+				message: "Some 2026–27 robot scouting fields are unavailable because their migration has not been applied",
+				migration: /no such column:\s*nectar/i.test(error.message)
+					? "0027_2026_27_nectar_and_alliance_scouting.sql"
+					: "0029_event_scouters_and_2026_robot_scouting.sql",
 			}));
 		} else {
 			throw error;
 		}
+	}
+	if (league === "FTC" && season === "2026") try {
+		let openScouting: { results: (typeof matchScouting.results)[number][] };
+		try {
+			openScouting = await env.SCOUTING_DB.prepare(`SELECT match_key, team_number, flower, pollen, nectar,
+				auto_pollen, auto_nectar, teleop_pollen, teleop_nectar, auto_left, auto_parked, endgame_parked,
+				alliance_tips, alliance_auto_points, auto_alliance_tips, teleop_alliance_tips,
+				additional_notes, updated_by_account_name, updated_at
+				FROM event_match_2026_open_scouting WHERE league = ? AND season = ? AND event_code = ?
+				ORDER BY match_key, team_number`)
+				.bind(league, season, eventCode)
+				.all<(typeof matchScouting.results)[number]>();
+		} catch (error) {
+			if (!(error instanceof Error) || !/no such column:\s*(auto_alliance_tips|teleop_alliance_tips)/i.test(error.message)) throw error;
+			openScouting = await env.SCOUTING_DB.prepare(`SELECT match_key, team_number, flower, pollen, nectar,
+				auto_pollen, auto_nectar, teleop_pollen, teleop_nectar, auto_left, auto_parked, endgame_parked,
+				alliance_tips, alliance_auto_points, additional_notes, updated_by_account_name, updated_at
+				FROM event_match_2026_open_scouting WHERE league = ? AND season = ? AND event_code = ?
+				ORDER BY match_key, team_number`)
+				.bind(league, season, eventCode)
+				.all<Omit<(typeof matchScouting.results)[number], "auto_alliance_tips" | "teleop_alliance_tips">>()
+				.then((result) => ({ results: result.results.map((record) => ({
+					...record,
+					auto_alliance_tips: null,
+					teleop_alliance_tips: null,
+				})) }));
+			matchScoutingMigrationPending = true;
+			console.error(JSON.stringify({
+				message: "Auto and TeleOp alliance tip scouting is unavailable because its migration has not been applied",
+				migration: "0032_alliance_phase_tips.sql",
+			}));
+		}
+		const recordsByMatchAndTeam = new Map(matchScouting.results.map((record) => [
+			`${record.match_key}:${record.team_number}`,
+			record,
+		]));
+		for (const record of openScouting.results) {
+			const key = `${record.match_key}:${record.team_number}`;
+			const previous = recordsByMatchAndTeam.get(key);
+			recordsByMatchAndTeam.set(key, {
+				...record,
+				flower: previous?.flower ?? record.flower,
+				pollen: previous?.pollen ?? record.pollen,
+				nectar: previous?.nectar ?? record.nectar,
+				alliance_tips: previous?.alliance_tips ?? record.alliance_tips,
+				alliance_auto_points: previous?.alliance_auto_points ?? record.alliance_auto_points,
+				auto_alliance_tips: record.auto_alliance_tips ?? previous?.auto_alliance_tips ?? null,
+				teleop_alliance_tips: record.teleop_alliance_tips ?? previous?.teleop_alliance_tips ?? null,
+				additional_notes: previous?.additional_notes || record.additional_notes,
+			});
+		}
+		matchScouting = { results: [...recordsByMatchAndTeam.values()] };
+	} catch (error) {
+		if (!(error instanceof Error) || !/no such table:\s*event_match_2026_open_scouting/i.test(error.message)) throw error;
+		matchScoutingMigrationPending = true;
+		console.error(JSON.stringify({
+			message: "Open 2026–27 FTC robot match scouting is unavailable because its migration has not been applied",
+			migration: "0030_open_robot_match_scouting.sql",
+		}));
 	}
 	let allianceScouting: { results: {
 		match_key: string;
@@ -671,15 +848,32 @@ export async function loader({ request, params, context }: Route.LoaderArgs) {
 	}
 	const compatibilityWeights = parseCompatibilityWeights(compatibilityRow?.weights || null);
 	const activeRobotsByTeam = new Map<string, { id: string; name: string; autos: EventAuto[] }>();
+	const pitRobotsByTeam = new Map<string, PitRobot[]>();
 	const capabilityValues = new Map<string, number[]>();
 	for (const robot of robotRows.results) {
 		const teamNumber = robot.team_number.replace(/^frc:/, "");
-		if (!matches.some((match) => match.teams.includes(teamNumber))) continue;
-		if (!activeRobotsByTeam.has(teamNumber)) {
-			activeRobotsByTeam.set(teamNumber, { id: robot.id, name: robot.name, autos: parseRobotAutos(robot.autos) });
+		if (!teams.some((team) => team.number === teamNumber)) continue;
+		const autos = parseRobotAutos(robot.autos);
+		const capabilities: Record<string, unknown> = JSON.parse(robot.scoring_capabilities);
+		const robotProfiles = pitRobotsByTeam.get(teamNumber) || [];
+		robotProfiles.push({
+			id: robot.id,
+			name: robot.name,
+			description: robot.description,
+			imageUrls: parseRobotImageUrls(robot.image_urls),
+			startMonth: robot.start_month,
+			endMonth: robot.end_month,
+			scoringCapabilities: capabilities,
+			autos,
+			updatedAt: robot.updated_at,
+			updatedBy: robot.updated_by_account_name,
+		});
+		pitRobotsByTeam.set(teamNumber, robotProfiles);
+		if (!robot.end_month && matches.some((match) => match.teams.includes(teamNumber)) && !activeRobotsByTeam.has(teamNumber)) {
+			activeRobotsByTeam.set(teamNumber, { id: robot.id, name: robot.name, autos });
 		}
 		const score = robotCapabilityScore(robot.scoring_capabilities, compatibilityWeights);
-		if (score !== null) capabilityValues.set(teamNumber, [...(capabilityValues.get(teamNumber) || []), score]);
+		if (!robot.end_month && score !== null) capabilityValues.set(teamNumber, [...(capabilityValues.get(teamNumber) || []), score]);
 	}
 	const capabilitiesByTeam = new Map([...capabilityValues].map(([number, scores]) => [number, average(scores) || 0]));
 	const forecastMatches = buildMatchPredictions(matches, capabilitiesByTeam, league);
@@ -727,8 +921,17 @@ export async function loader({ request, params, context }: Route.LoaderArgs) {
 			flower: item.flower,
 			pollen: item.pollen,
 			nectar: item.nectar,
+			autoPollen: item.auto_pollen ?? null,
+			autoNectar: item.auto_nectar ?? null,
+			teleopPollen: item.teleop_pollen ?? null,
+			teleopNectar: item.teleop_nectar ?? null,
+			autoLeft: item.auto_left === null ? null : item.auto_left === 1,
+			autoParked: item.auto_parked === null ? null : item.auto_parked === 1,
+			endgameParked: item.endgame_parked === null ? null : item.endgame_parked === 1,
 			allianceTips: item.alliance_tips,
 			allianceAutoPoints: item.alliance_auto_points,
+			autoAllianceTips: item.auto_alliance_tips ?? null,
+			teleopAllianceTips: item.teleop_alliance_tips ?? null,
 			additionalNotes: item.additional_notes,
 			updatedBy: item.updated_by_account_name,
 			updatedAt: item.updated_at,
@@ -772,15 +975,50 @@ export async function loader({ request, params, context }: Route.LoaderArgs) {
 		}
 	}
 
+	const eventStartDate = stringField(event, league === "FTC" ? ["dateStart", "start_date"] : ["start_date"]) || null;
+	const eventEndDate = stringField(event, league === "FTC" ? ["dateEnd", "end_date"] : ["end_date"]) || eventStartDate;
+	const pitScouting: Record<string, { scouted: boolean; updatedBy: string | null; updatedAt: string | null }> = {};
+	for (const team of teams) {
+		const eventDayUpdates = (pitRobotsByTeam.get(team.number) || [])
+			.filter((robot) => {
+				if (!robot.updatedAt || !eventStartDate || !eventEndDate) return false;
+				const updatedDate = robot.updatedAt.slice(0, 10);
+				return updatedDate >= eventStartDate.slice(0, 10) && updatedDate <= eventEndDate.slice(0, 10);
+			})
+			.sort((first, second) => (second.updatedAt || "").localeCompare(first.updatedAt || ""));
+		pitScouting[team.number] = {
+			scouted: eventDayUpdates.length > 0,
+			updatedBy: eventDayUpdates[0]?.updatedBy || null,
+			updatedAt: eventDayUpdates[0]?.updatedAt || null,
+		};
+	}
+
+	let activeScoutingLocks: MatchScoutingLockRecord[] = [];
+	let scoutingLocksMigrationPending = false;
+	if (league === "FTC" && season === "2026") {
+		try {
+			activeScoutingLocks = await getActiveScoutingLocks(env.SCOUTING_DB, league, season, eventCode, session.sub);
+		} catch (error) {
+			if (!(error instanceof Error) || !/no such table:\s*event_match_2026_scouting_locks/i.test(error.message)) throw error;
+			scoutingLocksMigrationPending = true;
+			console.error(JSON.stringify({
+				message: "Match scouting availability is unavailable because its lock migration has not been applied",
+				migration: "0031_event_match_scouting_locks.sql",
+			}));
+		}
+	}
+
 	return json({
 		canAddNotes: Boolean(organization),
+		isActiveEvent: activeEvent?.league === league && activeEvent.season === season && activeEvent.event_code === eventCode,
+		organizationTeamNumbers: organizationTeams.results.map((team) => team.team_number.replace(/^frc:/, "")),
 		league,
 		season,
 		eventCode,
 		event: {
 			name: stringField(event, ["name", "eventName"]) || eventCode,
-			startDate: stringField(event, league === "FTC" ? ["dateStart", "start_date"] : ["start_date"]) || null,
-			endDate: stringField(event, league === "FTC" ? ["dateEnd", "end_date"] : ["end_date"]) || null,
+			startDate: eventStartDate,
+			endDate: eventEndDate,
 			city: stringField(event, ["city"]),
 			state: stringField(event, ["stateProv", "state_prov"]),
 			country: stringField(event, ["country"]),
@@ -789,12 +1027,15 @@ export async function loader({ request, params, context }: Route.LoaderArgs) {
 		},
 		teams: teams.sort((a, b) => Number(a.number) - Number(b.number)),
 		activeRobots: Object.fromEntries(activeRobotsByTeam),
+		pitRobots: Object.fromEntries(pitRobotsByTeam),
+		pitScouting,
 		matches: forecastMatches.map((match) => ({
 			...match,
 			notes: notesByMatch.get(match.matchKey) || {},
 			autoPath: autoPathsByMatch.get(match.matchKey) || null,
 			autoSelections: autoSelectionsByMatch.get(match.matchKey) || [],
 			scouting: scoutingByMatch.get(match.matchKey) || [],
+			scoutingLocks: activeScoutingLocks.find((lock) => lock.matchKey === match.matchKey) || { red: null, blue: null },
 			allianceScouting: allianceScoutingByMatch.get(match.matchKey) || [],
 		})),
 		notes: Object.fromEntries(NOTE_CATEGORIES.map((category) => [category, eventNoteDocuments[category] || {
@@ -813,8 +1054,210 @@ export async function loader({ request, params, context }: Route.LoaderArgs) {
 			eventNotesMigrationPending ? "Shared contributor notes are temporarily unavailable. Apply database migration 0024." : null,
 			matchScoutingMigrationPending ? "Some 2026–27 FTC scoring data is temporarily unavailable. Apply the pending 2026–27 scouting migration." : null,
 			allianceScoutingMigrationPending ? "2026–27 FTC alliance scouting is temporarily unavailable. Apply database migration 0027." : null,
+			scoutingLocksMigrationPending ? "Match scouting locks are temporarily unavailable. Apply database migration 0031." : null,
 		].filter(Boolean).join(" ") || null,
 	});
+}
+
+async function saveOpenAllianceRobotScouting(
+	env: EventEnv,
+	request: Request,
+	userId: string,
+	league: string,
+	season: string,
+	eventCode: string,
+	body: { matchKey?: unknown; alliance?: unknown; robots?: unknown; autoAllianceTips?: unknown; teleopAllianceTips?: unknown },
+) {
+	if (league !== "FTC" || season !== "2026") {
+		return json({ error: "Alliance robot scouting is available for the 2026–27 FTC season." }, 400);
+	}
+	if (typeof body.matchKey !== "string" || !/^qual-\d{1,4}$/.test(body.matchKey)) {
+		return json({ error: "Choose a valid qualification." }, 400);
+	}
+	if (body.alliance !== "red" && body.alliance !== "blue") return json({ error: "Choose a valid alliance." }, 400);
+	if (!validScoreInput(body.autoAllianceTips) || body.autoAllianceTips === null || body.autoAllianceTips === "" ||
+		!validScoreInput(body.teleopAllianceTips) || body.teleopAllianceTips === null || body.teleopAllianceTips === "") {
+		return json({ error: "Enter valid Auto and TeleOp alliance tip counts." }, 400);
+	}
+	const autoAllianceTips = Number(body.autoAllianceTips);
+	const teleopAllianceTips = Number(body.teleopAllianceTips);
+	if (!Array.isArray(body.robots) || body.robots.length < 1 || body.robots.length > 3) {
+		return json({ error: "Provide scouting counts for the selected alliance's robots." }, 400);
+	}
+	const robots = body.robots.map((value) => {
+		if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+		const record = value as Record<string, unknown>;
+		if (typeof record.teamNumber !== "string" || !/^\d{1,6}$/.test(record.teamNumber) ||
+			!validScoreInput(record.autoPollen) || record.autoPollen === null || record.autoPollen === "" ||
+			!validScoreInput(record.autoNectar) || record.autoNectar === null || record.autoNectar === "" ||
+			!validScoreInput(record.teleopPollen) || record.teleopPollen === null || record.teleopPollen === "" ||
+			!validScoreInput(record.teleopNectar) || record.teleopNectar === null || record.teleopNectar === "" ||
+			typeof record.autoLeft !== "boolean" || typeof record.autoParked !== "boolean" ||
+			typeof record.endgameParked !== "boolean") return null;
+		return {
+			teamNumber: record.teamNumber,
+			autoPollen: Number(record.autoPollen),
+			autoNectar: Number(record.autoNectar),
+			teleopPollen: Number(record.teleopPollen),
+			teleopNectar: Number(record.teleopNectar),
+			autoLeft: record.autoLeft,
+			autoParked: record.autoParked,
+			endgameParked: record.endgameParked,
+		};
+	});
+	if (robots.some((robot) => !robot) || new Set(robots.map((robot) => robot?.teamNumber)).size !== robots.length) {
+		return json({ error: "Enter valid, unique robot scouting counts." }, 400);
+	}
+	if (!env.SCOUTING_DB) return json({ error: "Shared scouting storage is not configured." }, 503);
+
+	try {
+		const match = await getQualificationMatch(env, league, season, eventCode, body.matchKey);
+		if (!match) return json({ error: "Qualification not found in the event schedule." }, 404);
+		const allianceTeams = body.alliance === "red" ? match.redTeams : match.blueTeams;
+		const activeLock = await env.SCOUTING_DB.prepare(`SELECT red_user_id, red_expires_at, blue_user_id, blue_expires_at
+			FROM event_match_2026_scouting_locks
+			WHERE league = ? AND season = ? AND event_code = ? AND match_key = ?
+				AND ((red_expires_at > CURRENT_TIMESTAMP) OR (blue_expires_at > CURRENT_TIMESTAMP))`)
+			.bind(league, season, eventCode, body.matchKey)
+			.first<{ red_user_id: string | null; red_expires_at: string | null; blue_user_id: string | null; blue_expires_at: string | null }>();
+		const ownerId = body.alliance === "red" ? activeLock?.red_user_id : activeLock?.blue_user_id;
+		if (ownerId !== userId) {
+			return json({ error: `Claim the ${body.alliance} alliance before saving its scouting.` }, 409);
+		}
+		const robotRecords = robots.filter((robot): robot is NonNullable<typeof robot> => robot !== null);
+		if (robotRecords.length !== allianceTeams.length ||
+			robotRecords.some((robot) => !allianceTeams.includes(robot.teamNumber))) {
+			return json({ error: "Scout every robot assigned to the selected alliance." }, 400);
+		}
+
+		const actor = await getAuditActor(env, userId, getLocalContributorName(request), true);
+		const statements: D1PreparedStatement[] = [];
+		for (const record of robotRecords) {
+			const previous = await env.SCOUTING_DB.prepare(`SELECT auto_pollen, auto_nectar, teleop_pollen, teleop_nectar,
+				auto_left, auto_parked, endgame_parked FROM event_match_2026_open_scouting
+				WHERE league = ? AND season = ? AND event_code = ? AND match_key = ? AND team_number = ?`)
+				.bind(league, season, eventCode, body.matchKey, record.teamNumber)
+				.first<Record<string, number | null>>();
+			statements.push(
+				env.SCOUTING_DB.prepare(`INSERT INTO event_match_2026_open_scouting
+					(league, season, event_code, match_key, team_number, auto_pollen, auto_nectar, teleop_pollen, teleop_nectar,
+						auto_alliance_tips, teleop_alliance_tips,
+						auto_left, auto_parked, endgame_parked, updated_by, updated_by_account_name, updated_at)
+					VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+					ON CONFLICT(league, season, event_code, match_key, team_number)
+					DO UPDATE SET auto_pollen = excluded.auto_pollen, auto_nectar = excluded.auto_nectar,
+						teleop_pollen = excluded.teleop_pollen, teleop_nectar = excluded.teleop_nectar,
+						auto_alliance_tips = excluded.auto_alliance_tips, teleop_alliance_tips = excluded.teleop_alliance_tips,
+						auto_left = excluded.auto_left, auto_parked = excluded.auto_parked,
+						endgame_parked = excluded.endgame_parked, updated_by = excluded.updated_by,
+						updated_by_account_name = excluded.updated_by_account_name, updated_at = excluded.updated_at`)
+					.bind(league, season, eventCode, body.matchKey, record.teamNumber, record.autoPollen, record.autoNectar,
+							record.teleopPollen, record.teleopNectar, autoAllianceTips, teleopAllianceTips,
+							Number(record.autoLeft), Number(record.autoParked),
+						Number(record.endgameParked), userId, actor.accountName),
+				auditStatement(env.SCOUTING_DB, actor, "Saved alliance robot match scouting",
+					`${league} ${season} / ${eventCode} / ${body.matchKey} / team ${record.teamNumber}`,
+					previous ? JSON.stringify(previous) : null, JSON.stringify(record)),
+			);
+		}
+		await env.SCOUTING_DB.batch(statements);
+		const updatedAt = new Date().toISOString();
+		return json({
+			matchKey: body.matchKey,
+			records: robotRecords.map((record) => ({
+				...record, autoAllianceTips, teleopAllianceTips,
+				updatedBy: actor.accountName, updatedAt,
+			})),
+		});
+	} catch (error) {
+		return json({ error: `Could not save alliance robot scouting: ${error instanceof Error ? error.message : "database error"}` }, 503);
+	}
+}
+
+async function handleMatchScoutingLockAction(
+	env: EventEnv,
+	request: Request,
+	userId: string,
+	league: string,
+	season: string,
+	eventCode: string,
+	body: { action?: unknown; matchKey?: unknown; mode?: unknown },
+) {
+	if (league !== "FTC" || season !== "2026") {
+		return json({ error: "Match scouting locks are available for the 2026–27 FTC season." }, 400);
+	}
+	if (body.action !== "match-scouting-locks" &&
+		(typeof body.matchKey !== "string" || !/^qual-\d{1,4}$/.test(body.matchKey))) {
+		return json({ error: "Choose a valid qualification." }, 400);
+	}
+	try {
+		if (body.action === "match-scouting-locks") {
+			return json({ locks: await getActiveScoutingLocks(env.SCOUTING_DB!, league, season, eventCode, userId) });
+		}
+		if (body.action === "claim-match-scouting") {
+			if (body.mode !== "red" && body.mode !== "blue" && body.mode !== "both") return json({ error: "Choose blue, red, or both alliances." }, 400);
+			const match = await getQualificationMatch(env, league, season, eventCode, body.matchKey as string);
+			if (!match) return json({ error: "Qualification not found in the event schedule." }, 404);
+			const actor = await getAuditActor(env, userId, getLocalContributorName(request), true);
+			await env.SCOUTING_DB!.prepare(`INSERT INTO event_match_2026_scouting_locks (league, season, event_code, match_key)
+				VALUES (?, ?, ?, ?) ON CONFLICT(league, season, event_code, match_key) DO NOTHING`)
+				.bind(league, season, eventCode, body.matchKey).run();
+			const mode = body.mode;
+			const claimRed = mode === "red" || mode === "both";
+			const claimBlue = mode === "blue" || mode === "both";
+			const assignments = [
+				...(claimRed ? ["red_user_id = ?", "red_account_name = ?", "red_mode = ?", "red_expires_at = datetime('now', '+30 seconds')"] : []),
+				...(claimBlue ? ["blue_user_id = ?", "blue_account_name = ?", "blue_mode = ?", "blue_expires_at = datetime('now', '+30 seconds')"] : []),
+				"updated_at = CURRENT_TIMESTAMP",
+			].join(", ");
+			const conflictConditions = mode === "both"
+				? "(red_expires_at IS NULL OR red_expires_at <= CURRENT_TIMESTAMP OR red_user_id = ?) AND (blue_expires_at IS NULL OR blue_expires_at <= CURRENT_TIMESTAMP OR blue_user_id = ?)"
+				: mode === "red"
+					? "(red_expires_at IS NULL OR red_expires_at <= CURRENT_TIMESTAMP OR red_user_id = ?) AND (blue_expires_at IS NULL OR blue_expires_at <= CURRENT_TIMESTAMP OR blue_user_id = ? OR blue_mode != 'both')"
+					: "(blue_expires_at IS NULL OR blue_expires_at <= CURRENT_TIMESTAMP OR blue_user_id = ?) AND (red_expires_at IS NULL OR red_expires_at <= CURRENT_TIMESTAMP OR red_user_id = ? OR red_mode != 'both')";
+			const values: (string | null)[] = [];
+			if (claimRed) values.push(userId, actor.accountName, mode);
+			if (claimBlue) values.push(userId, actor.accountName, mode);
+			const result = await env.SCOUTING_DB!.prepare(`UPDATE event_match_2026_scouting_locks
+				SET ${assignments}
+				WHERE league = ? AND season = ? AND event_code = ? AND match_key = ? AND ${conflictConditions}`)
+				.bind(...values, league, season, eventCode, body.matchKey, userId, userId).run();
+			if (!result.meta.changes) return json({ error: "That alliance is already being scouted by someone else." }, 409);
+			return json({ locks: await getActiveScoutingLocks(env.SCOUTING_DB!, league, season, eventCode, userId) });
+		}
+		if (body.action === "renew-match-scouting") {
+			const result = await env.SCOUTING_DB!.prepare(`UPDATE event_match_2026_scouting_locks
+				SET red_expires_at = CASE WHEN red_user_id = ? THEN datetime('now', '+30 seconds') ELSE red_expires_at END,
+					blue_expires_at = CASE WHEN blue_user_id = ? THEN datetime('now', '+30 seconds') ELSE blue_expires_at END,
+					updated_at = CURRENT_TIMESTAMP
+				WHERE league = ? AND season = ? AND event_code = ? AND match_key = ?
+					AND ((red_user_id = ? AND red_expires_at > CURRENT_TIMESTAMP) OR (blue_user_id = ? AND blue_expires_at > CURRENT_TIMESTAMP))`)
+				.bind(userId, userId, league, season, eventCode, body.matchKey, userId, userId).run();
+			if (!result.meta.changes) return json({ error: "Your scouting lock expired. Select an alliance to start again." }, 409);
+			return json({ locks: await getActiveScoutingLocks(env.SCOUTING_DB!, league, season, eventCode, userId) });
+		}
+		if (body.action === "release-match-scouting") {
+			await env.SCOUTING_DB!.prepare(`UPDATE event_match_2026_scouting_locks
+				SET red_user_id = CASE WHEN red_user_id = ? THEN NULL ELSE red_user_id END,
+					red_account_name = CASE WHEN red_user_id = ? THEN NULL ELSE red_account_name END,
+					red_mode = CASE WHEN red_user_id = ? THEN NULL ELSE red_mode END,
+					red_expires_at = CASE WHEN red_user_id = ? THEN NULL ELSE red_expires_at END,
+					blue_user_id = CASE WHEN blue_user_id = ? THEN NULL ELSE blue_user_id END,
+					blue_account_name = CASE WHEN blue_user_id = ? THEN NULL ELSE blue_account_name END,
+					blue_mode = CASE WHEN blue_user_id = ? THEN NULL ELSE blue_mode END,
+					blue_expires_at = CASE WHEN blue_user_id = ? THEN NULL ELSE blue_expires_at END,
+					updated_at = CURRENT_TIMESTAMP
+				WHERE league = ? AND season = ? AND event_code = ? AND match_key = ? AND (red_user_id = ? OR blue_user_id = ?)`)
+				.bind(userId, userId, userId, userId, userId, userId, userId, userId, league, season, eventCode, body.matchKey, userId, userId).run();
+			return json({ locks: await getActiveScoutingLocks(env.SCOUTING_DB!, league, season, eventCode, userId) });
+		}
+		return json({ error: "Unknown match scouting lock action." }, 400);
+	} catch (error) {
+		if (error instanceof Error && /no such table:\s*event_match_2026_scouting_locks/i.test(error.message)) {
+			return json({ error: "Match scouting locks are not set up yet. Apply database migration 0031." }, 503);
+		}
+		return json({ error: `Could not update match scouting availability: ${error instanceof Error ? error.message : "database error"}` }, 503);
+	}
 }
 
 export async function action({ request, params, context }: Route.ActionArgs) {
@@ -824,8 +1267,6 @@ export async function action({ request, params, context }: Route.ActionArgs) {
 	if (!session) return json({ error: "Authentication required." }, 401);
 	if (!env.SCOUTING_DB) return json({ error: "Shared scouting storage is not configured." }, 503);
 	const organization = await getOrganizationMembership(env.SCOUTING_DB, session.sub);
-	if (!organization) return json({ error: "Join an organization before adding scouting notes." }, 403);
-	const organizationId = organization.organization_id;
 
 	const league = params.league?.toUpperCase();
 	const season = params.season || "";
@@ -842,6 +1283,7 @@ export async function action({ request, params, context }: Route.ActionArgs) {
 		teamNumber?: unknown;
 		teamName?: unknown;
 		matchKey?: unknown;
+		mode?: unknown;
 		noteId?: unknown;
 		notes?: unknown;
 		autoMapping?: unknown;
@@ -854,16 +1296,48 @@ export async function action({ request, params, context }: Route.ActionArgs) {
 		additionalNotes?: unknown;
 		teams?: unknown;
 		alliances?: unknown;
+		robots?: unknown;
+		eventName?: unknown;
 	};
 	try {
 		body = await request.json() as typeof body;
 	} catch {
 		return json({ error: "Invalid event edit payload." }, 400);
 	}
+	if (body.action === "match-scouting-locks" || body.action === "claim-match-scouting" ||
+		body.action === "renew-match-scouting" || body.action === "release-match-scouting") {
+		return handleMatchScoutingLockAction(env, request, session.sub, league, season, eventCode, body);
+	}
+	if (body.action === "alliance-robot-scouting") {
+		return saveOpenAllianceRobotScouting(env, request, session.sub, league, season, eventCode, body);
+	}
+	if (!organization) return json({ error: "Join an organization before editing event details." }, 403);
+	const organizationId = organization.organization_id;
 
 	try {
 		const actor = await getAuditActor(env, session.sub, getLocalContributorName(request), true);
 		const displayName = actor.accountName;
+		if (body.action === "set-active-event") {
+			if (typeof body.eventName !== "string" || !body.eventName.trim() || body.eventName.length > 200) {
+				return json({ error: "Enter a valid event name." }, 400);
+			}
+			const previous = await env.SCOUTING_DB.prepare(
+				"SELECT league, season, event_code, event_name FROM active_events WHERE organization_id = ?",
+			).bind(organizationId).first<{ league: string; season: string; event_code: string; event_name: string }>();
+			await env.SCOUTING_DB.batch([
+				env.SCOUTING_DB.prepare(`INSERT INTO active_events
+					(organization_id, league, season, event_code, event_name, updated_by, updated_by_account_name, updated_at)
+					VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+					ON CONFLICT(organization_id) DO UPDATE SET league = excluded.league, season = excluded.season,
+						event_code = excluded.event_code, event_name = excluded.event_name, updated_by = excluded.updated_by,
+						updated_by_account_name = excluded.updated_by_account_name, updated_at = excluded.updated_at`)
+					.bind(organizationId, league, season, eventCode, body.eventName.trim(), session.sub, displayName),
+				auditStatement(env.SCOUTING_DB, actor, "Set active scouting event", `${league} ${season} / ${eventCode}`,
+					previous ? JSON.stringify(previous) : null,
+					JSON.stringify({ league, season, eventCode, eventName: body.eventName.trim() })),
+			]);
+			return json({ isActiveEvent: true });
+		}
 		if (body.action === "match-scouting-fields") {
 			if (league !== "FTC" || season !== "2026") {
 				return json({ error: "Scoring scouting is only available for the 2026–27 FTC season." }, 400);
@@ -960,7 +1434,18 @@ export async function action({ request, params, context }: Route.ActionArgs) {
 			const updatedAt = new Date().toISOString();
 			return json({
 				matchKey: body.matchKey,
-				records: scoringRecords.map((record) => ({ ...record, updatedBy: displayName, updatedAt })),
+				records: scoringRecords.map((record) => ({
+					...record,
+					autoPollen: null,
+					autoNectar: null,
+					teleopPollen: null,
+					teleopNectar: null,
+					autoLeft: null,
+					autoParked: null,
+					endgameParked: null,
+					updatedBy: displayName,
+					updatedAt,
+				})),
 				allianceRecords: allianceRecords.map((record) => ({ ...record, updatedBy: displayName, updatedAt })),
 			});
 		}
@@ -1012,6 +1497,13 @@ export async function action({ request, params, context }: Route.ActionArgs) {
 					flower,
 					pollen,
 					nectar,
+					autoPollen: null,
+					autoNectar: null,
+					teleopPollen: null,
+					teleopNectar: null,
+					autoLeft: null,
+					autoParked: null,
+					endgameParked: null,
 					additionalNotes,
 					updatedBy: displayName,
 					updatedAt: new Date().toISOString(),

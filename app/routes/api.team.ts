@@ -31,6 +31,15 @@ type EventPerformance = {
 	auto: string | null;
 	teleop: string | null;
 };
+type SeasonRecord = {
+	wins: number;
+	losses: number;
+	ties: number;
+	matchCount: number;
+	winPercentage: string | null;
+	averagePointsFor: string | null;
+	averagePointsAgainst: string | null;
+};
 
 function getLeague(url: URL): League | null {
 	const league = url.searchParams.get("league")?.trim().toUpperCase() || "FTC";
@@ -46,6 +55,8 @@ type RobotEntry = {
 	endMonth: string | null;
 	scoringCapabilities: RobotScoringCapabilities;
 	autos: RobotAuto[];
+	updatedAt: string | null;
+	updatedBy: string | null;
 };
 
 type AutoPoint = { x: number; y: number };
@@ -193,19 +204,13 @@ function parseRobotImages(value: string): RobotImage[] {
 		if (typeof image === "string") {
 			return { id: `legacy-${index}`, url: image, addedBy: null, displayName: "Contributor unavailable" };
 		}
-		if (
-			typeof image === "object" &&
-			image !== null &&
-			"id" in image &&
-			typeof image.id === "string" &&
-			"url" in image &&
-			typeof image.url === "string"
-		) {
+		if (typeof image === "object" && image !== null && "url" in image && typeof image.url === "string") {
+			const id = "id" in image && typeof image.id === "string" ? image.id : `legacy-${index}`;
 			const addedBy = "addedBy" in image && typeof image.addedBy === "string" ? image.addedBy : null;
 			const displayName = "displayName" in image && typeof image.displayName === "string"
 				? image.displayName
 				: "Contributor unavailable";
-			return { id: image.id, url: image.url, addedBy, displayName };
+			return { id, url: image.url, addedBy, displayName };
 		}
 		throw new Error("Robot image data is invalid.");
 	});
@@ -318,11 +323,16 @@ async function getCustomEvents(db: D1Database | undefined, teamNumber: string, s
 async function getRobots(db: D1Database | undefined, teamNumber: string, season: string): Promise<RobotEntry[]> {
 	if (!db || typeof db.prepare !== "function") return [];
 	try {
-		const result = await db.prepare(`SELECT id, name, description, image_urls, start_month, end_month, scoring_capabilities, autos
+		const result = await db.prepare(`SELECT id, name, description, image_urls, start_month, end_month, scoring_capabilities, autos,
+			updated_at, updated_by_account_name
 			FROM robot_entries WHERE team_number = ? AND season = ?
 			ORDER BY (end_month IS NULL) DESC, start_month DESC, created_at DESC`)
 			.bind(teamNumber, season)
-			.all<{ id: string; name: string; description: string; image_urls: string; start_month: string; end_month: string | null; scoring_capabilities: string; autos: string }>();
+			.all<{
+				id: string; name: string; description: string; image_urls: string; start_month: string;
+				end_month: string | null; scoring_capabilities: string; autos: string;
+				updated_at: string | null; updated_by_account_name: string | null;
+			}>();
 		return result.results.map((row) => ({
 			id: row.id,
 			name: row.name,
@@ -332,6 +342,8 @@ async function getRobots(db: D1Database | undefined, teamNumber: string, season:
 			endMonth: row.end_month,
 			scoringCapabilities: parseRobotScoringCapabilities(JSON.parse(row.scoring_capabilities)) || EMPTY_SCORING_CAPABILITIES,
 			autos: parseRobotAutos(row.autos),
+			updatedAt: row.updated_at,
+			updatedBy: row.updated_by_account_name,
 		}));
 	} catch (error) {
 		console.error(JSON.stringify({ message: "Could not read robot entries", error: error instanceof Error ? error.message : String(error) }));
@@ -444,6 +456,68 @@ function averageFrcScore(matches: Record<string, unknown>[], teamKey: string, ph
 		average: scores.length ? (scores.reduce((sum, score) => sum + score, 0) / scores.length).toFixed(1) : null,
 		matchCount: scores.length,
 	};
+}
+
+function seasonRecord(league: League, matches: Record<string, unknown>[], teamNumber: string): SeasonRecord {
+	let wins = 0;
+	let losses = 0;
+	let ties = 0;
+	const pointsFor: number[] = [];
+	const pointsAgainst: number[] = [];
+	for (const match of matches) {
+		let ownScore: number | null = null;
+		let opponentScore: number | null = null;
+		if (league === "FTC") {
+			const assignments = Array.isArray(match.teams) ? match.teams as Record<string, unknown>[] : [];
+			const assignment = assignments.find((team) => String(team.teamNumber) === teamNumber);
+			const station = typeof assignment?.station === "string" ? assignment.station.toLowerCase() : "";
+			if (station.startsWith("red")) {
+				ownScore = nonnegativeScore(match.scoreRedFinal);
+				opponentScore = nonnegativeScore(match.scoreBlueFinal);
+			} else if (station.startsWith("blue")) {
+				ownScore = nonnegativeScore(match.scoreBlueFinal);
+				opponentScore = nonnegativeScore(match.scoreRedFinal);
+			}
+		} else {
+			const alliances = typeof match.alliances === "object" && match.alliances !== null
+				? match.alliances as Record<string, unknown>
+				: {};
+			const red = typeof alliances.red === "object" && alliances.red !== null ? alliances.red as Record<string, unknown> : {};
+			const blue = typeof alliances.blue === "object" && alliances.blue !== null ? alliances.blue as Record<string, unknown> : {};
+			const redTeams = Array.isArray(red.team_keys) ? red.team_keys : [];
+			const blueTeams = Array.isArray(blue.team_keys) ? blue.team_keys : [];
+			if (redTeams.includes(`frc${teamNumber}`)) {
+				ownScore = nonnegativeScore(red.score);
+				opponentScore = nonnegativeScore(blue.score);
+			} else if (blueTeams.includes(`frc${teamNumber}`)) {
+				ownScore = nonnegativeScore(blue.score);
+				opponentScore = nonnegativeScore(red.score);
+			}
+		}
+		if (ownScore === null || opponentScore === null) continue;
+		pointsFor.push(ownScore);
+		pointsAgainst.push(opponentScore);
+		if (ownScore > opponentScore) wins++;
+		else if (ownScore < opponentScore) losses++;
+		else ties++;
+	}
+	const matchCount = wins + losses + ties;
+	const average = (scores: number[]) => scores.length
+		? (scores.reduce((sum, score) => sum + score, 0) / scores.length).toFixed(1)
+		: null;
+	return {
+		wins,
+		losses,
+		ties,
+		matchCount,
+		winPercentage: matchCount ? `${((wins + ties / 2) / matchCount * 100).toFixed(1)}%` : null,
+		averagePointsFor: average(pointsFor),
+		averagePointsAgainst: average(pointsAgainst),
+	};
+}
+
+function nonnegativeScore(value: unknown): number | null {
+	return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
 }
 
 function eventPerformance(
@@ -770,7 +844,7 @@ export async function loader({ request, params, context }: Route.LoaderArgs) {
 		overrides: organization ? await getOverrides(env.SCOUTING_DB, organization.organization_id, dbTeamNumber, season) : {},
 		selectedEvents: await getSelectedEvents(env.SCOUTING_DB, dbTeamNumber, season),
 		customEvents,
-		performance: { auto, teleop },
+		performance: { auto, teleop, record: seasonRecord(league, matchesData, teamNumber) },
 		performanceByEvent: eventPerformance(league, teamNumber, matchesData, eventRecords),
 		noteMentions,
 		robots: await getRobots(env.SCOUTING_DB, dbTeamNumber, season),
@@ -797,8 +871,6 @@ export async function action({ request, params, context }: Route.ActionArgs) {
 		return json({ error: "Shared scouting storage is not configured." }, 503);
 	}
 	const organization = await getOrganizationMembership(env.SCOUTING_DB, session.sub);
-	if (!organization) return json({ error: "Join an organization before editing team settings." }, 403);
-	if (organization.role !== "mentor") return json({ error: "Only organization mentors can edit team settings." }, 403);
 	if (!league) return json({ error: "Choose FTC or FRC." }, 400);
 	if (!teamNumber || !/^\d{1,6}$/.test(teamNumber)) return json({ error: `Enter a valid ${league} team number.` }, 400);
 	const dbTeamNumber = league === "FRC" ? `frc:${teamNumber}` : teamNumber;
@@ -809,7 +881,10 @@ export async function action({ request, params, context }: Route.ActionArgs) {
 	} catch {
 		return json({ error: "Invalid edit payload." }, 400);
 	}
-	if (body.field !== "robot" && body.field !== "robotAuto") {
+	const isRobotScoutingEdit = body.field === "robot" || body.field === "robotAuto";
+	if (!isRobotScoutingEdit) {
+		if (!organization) return json({ error: "Join an organization before editing team settings." }, 403);
+		if (organization.role !== "mentor") return json({ error: "Only organization mentors can edit team settings." }, 403);
 		const enabledTeam = await env.SCOUTING_DB.prepare(`SELECT team_number FROM organization_teams
 			WHERE organization_id = ? AND league = ? AND team_number = ?`)
 			.bind(organization.organization_id, league, teamNumber)
@@ -913,8 +988,8 @@ export async function action({ request, params, context }: Route.ActionArgs) {
 				if (nextAutos.length === previousAutos.length) return json({ error: "Autonomous path not found." }, 404);
 				const identity = await getUserIdentity(env, session.sub, getLocalContributorName(request));
 				await env.SCOUTING_DB.batch([
-					env.SCOUTING_DB.prepare("UPDATE robot_entries SET autos = ? WHERE id = ? AND team_number = ? AND season = ?")
-						.bind(JSON.stringify(nextAutos), body.robotId, dbTeamNumber, season),
+					env.SCOUTING_DB.prepare("UPDATE robot_entries SET autos = ?, updated_at = CURRENT_TIMESTAMP, updated_by_account_name = ? WHERE id = ? AND team_number = ? AND season = ?")
+						.bind(JSON.stringify(nextAutos), identity.accountName, body.robotId, dbTeamNumber, season),
 					auditStatement(env.SCOUTING_DB, { userId: session.sub, accountName: identity.accountName, email: identity.email }, "Removed robot autonomous path",
 						`${league} ${teamNumber} / ${season}: ${existing.name || "Unnamed robot"} / ${autoId}`,
 						JSON.stringify(previousAutos.find((auto) => auto.id === autoId)), JSON.stringify(null)),
@@ -947,8 +1022,8 @@ export async function action({ request, params, context }: Route.ActionArgs) {
 			const nextAutos = [...previousAutos.filter((item) => item.id !== savedAuto.id), savedAuto];
 			const identity = await getUserIdentity(env, session.sub, getLocalContributorName(request));
 			await env.SCOUTING_DB.batch([
-				env.SCOUTING_DB.prepare("UPDATE robot_entries SET autos = ? WHERE id = ? AND team_number = ? AND season = ?")
-					.bind(JSON.stringify(nextAutos), body.robotId, dbTeamNumber, season),
+				env.SCOUTING_DB.prepare("UPDATE robot_entries SET autos = ?, updated_at = CURRENT_TIMESTAMP, updated_by_account_name = ? WHERE id = ? AND team_number = ? AND season = ?")
+					.bind(JSON.stringify(nextAutos), identity.accountName, body.robotId, dbTeamNumber, season),
 				auditStatement(env.SCOUTING_DB, { userId: session.sub, accountName: identity.accountName, email: identity.email }, "Saved robot autonomous path",
 					`${league} ${teamNumber} / ${season}: ${existing.name || "Unnamed robot"} / ${savedAuto.name}`,
 					JSON.stringify(previousAutos.find((item) => item.id === savedAuto.id) || null), JSON.stringify(savedAuto)),
@@ -1013,9 +1088,10 @@ export async function action({ request, params, context }: Route.ActionArgs) {
 				});
 				const result = await env.SCOUTING_DB.batch([
 					env.SCOUTING_DB.prepare(`UPDATE robot_entries
-					SET name = ?, description = ?, image_urls = ?, start_month = ?, end_month = ?, scoring_capabilities = ?
+					SET name = ?, description = ?, image_urls = ?, start_month = ?, end_month = ?, scoring_capabilities = ?,
+						updated_at = CURRENT_TIMESTAMP, updated_by_account_name = ?
 					WHERE id = ? AND team_number = ? AND season = ?`)
-						.bind(body.robotName.trim(), body.description.trim(), JSON.stringify(images), body.startMonth, endMonth, JSON.stringify(scoringCapabilities), body.robotId, dbTeamNumber, season),
+						.bind(body.robotName.trim(), body.description.trim(), JSON.stringify(images), body.startMonth, endMonth, JSON.stringify(scoringCapabilities), identity.accountName, body.robotId, dbTeamNumber, season),
 					auditStatement(env.SCOUTING_DB, { userId: session.sub, accountName: identity.accountName, email: identity.email }, "Updated robot entry",
 						`${league} ${teamNumber} / ${season}: ${body.robotName.trim()} (${body.robotId})`,
 						JSON.stringify({
@@ -1038,9 +1114,10 @@ export async function action({ request, params, context }: Route.ActionArgs) {
 				if (!result[0].meta.changes) return json({ error: "Robot entry not found." }, 404);
 			} else {
 				await env.SCOUTING_DB.batch([
-					env.SCOUTING_DB.prepare(`INSERT INTO robot_entries (id, team_number, season, name, description, image_urls, start_month, end_month, scoring_capabilities)
-						VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-						.bind(crypto.randomUUID(), dbTeamNumber, season, body.robotName.trim(), body.description.trim(), JSON.stringify([]), body.startMonth, endMonth, JSON.stringify(scoringCapabilities)),
+					env.SCOUTING_DB.prepare(`INSERT INTO robot_entries
+						(id, team_number, season, name, description, image_urls, start_month, end_month, scoring_capabilities, updated_at, updated_by_account_name)
+						VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, ?)`)
+						.bind(crypto.randomUUID(), dbTeamNumber, season, body.robotName.trim(), body.description.trim(), JSON.stringify([]), body.startMonth, endMonth, JSON.stringify(scoringCapabilities), identity.accountName),
 					auditStatement(env.SCOUTING_DB, { userId: session.sub, accountName: identity.accountName, email: identity.email }, "Created robot entry",
 						`${league} ${teamNumber} / ${season}: ${body.robotName.trim()}`,
 						null,
@@ -1056,6 +1133,7 @@ export async function action({ request, params, context }: Route.ActionArgs) {
 	if (typeof body.field !== "string" || !EDITABLE_FIELDS.has(body.field) || typeof body.value !== "string" || body.value.length > 500) {
 		return json({ error: "Invalid editable field or value." }, 400);
 	}
+	if (!organization) return json({ error: "Join an organization before editing team settings." }, 403);
 	const identity = await getUserIdentity(env, session.sub, getLocalContributorName(request));
 
 	try {
