@@ -3,13 +3,13 @@ import { UserButton } from "@clerk/react-router";
 import { useLocation } from "react-router";
 import { GlobalSearch } from "./global-search";
 
-type NavigationPage = "dashboard" | "compare" | "pit" | "match" | "settings";
+type NavigationPage = "dashboard" | "compare" | "leaderboard" | "scouting" | "settings";
 
 const links: { page: NavigationPage; href: string; label: string }[] = [
 	{ page: "dashboard", href: "/home", label: "Dashboard" },
 	{ page: "compare", href: "/compare", label: "Compare" },
-	{ page: "pit", href: "/pit-scouting", label: "Pit Scouting" },
-	{ page: "match", href: "/match-scouting", label: "Match Scouting" },
+	{ page: "leaderboard", href: "/leaderboard", label: "Leaderboard" },
+	{ page: "scouting", href: "/match-scouting", label: "Scouting" },
 	{ page: "settings", href: "/settings", label: "Settings" },
 ];
 
@@ -17,9 +17,10 @@ export function TopNavigation({ currentPage, rightContent }: { currentPage?: Nav
 	const [showBackToTop, setShowBackToTop] = useState(false);
 	const location = useLocation();
 	const selectedPage = currentPage || (
-		location.pathname === "/pit-scouting" || new URLSearchParams(location.search).get("tab") === "pit" ? "pit"
-			: location.pathname === "/match-scouting" || new URLSearchParams(location.search).get("tab") === "match" ? "match"
-				: location.pathname === "/compare" ? "compare"
+		location.pathname === "/pit-scouting" || location.pathname === "/match-scouting" ||
+		new URLSearchParams(location.search).get("tab") === "pit" || new URLSearchParams(location.search).get("tab") === "match" ? "scouting"
+			: location.pathname === "/compare" ? "compare"
+				: location.pathname === "/leaderboard" ? "leaderboard"
 					: location.pathname === "/settings" ? "settings"
 						: location.pathname === "/home" ? "dashboard" : undefined
 	);
@@ -61,8 +62,8 @@ function NavigationIcon({ page }: { page: NavigationPage }) {
 	const paths: Record<NavigationPage, ReactNode> = {
 		dashboard: <><path d="m3 10 9-7 9 7" /><path d="M5 9v11h14V9M9 20v-6h6v6" /></>,
 		compare: <><path d="M4 7h15m-4-4 4 4-4 4M20 17H5m4-4-4 4 4 4" /></>,
-		pit: <><path d="M3 19h18M5 19l1.5-8h11L19 19M8 11V7h8v4M10 7V4h4v3" /><circle cx="9" cy="15" r="1" /><circle cx="15" cy="15" r="1" /></>,
-		match: <><path d="M4 5h16v14H4zM8 9h3v3H8zM13 9h3M13 12h3M8 15h8" /></>,
+		leaderboard: <><path d="M4 19V5m0 14h16" /><path d="M8 16v-4h3v4m2 0V8h3v8m2 0V5h3v11" /></>,
+		scouting: <><path d="M4 5h16v14H4zM8 9h3v3H8zM13 9h3M13 12h3M8 15h8" /></>,
 		settings: <><path d="M9.8 2.5h4.4l.55 2.3a7.8 7.8 0 0 1 1.7 1l2.15-.9 2.2 3.8-1.65 1.7a7.8 7.8 0 0 1 0 2.1l1.65 1.7-2.2 3.8-2.15-.9a7.8 7.8 0 0 1-1.7 1L14.2 21.5H9.8l-.55-2.3a7.8 7.8 0 0 1-1.7-1l-2.15.9-2.2-3.8 1.65-1.7a7.8 7.8 0 0 1 0-2.1L3.2 9.8 5.4 6l2.15.9a7.8 7.8 0 0 1 1.7-1L9.8 2.5Z" /><circle cx="12" cy="12" r="3.1" /></>,
 	};
 	return <svg className="topbar-tab-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">{paths[page]}</svg>;

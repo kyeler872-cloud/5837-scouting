@@ -58,10 +58,14 @@ export default function ActiveScoutingPage() {
 
 	return <Protected requireOrganization={false}>
 		<main className="home-shell">
-			<TopNavigation />
+			<TopNavigation currentPage="scouting" />
 			<section className="live-search-help">
 				<p className="section-kicker">Winterberry League</p>
-				<h1>{location.pathname === "/pit-scouting" ? "Pit Scouting" : "Match Scouting"}</h1>
+				<h1>Scouting</h1>
+				<div className="scouting-subtabs" role="tablist" aria-label="Scouting type">
+					<a role="tab" aria-selected={location.pathname !== "/pit-scouting"} className={location.pathname !== "/pit-scouting" ? "active" : ""} href="/match-scouting">Match Scouting</a>
+					<a role="tab" aria-selected={location.pathname === "/pit-scouting"} className={location.pathname === "/pit-scouting" ? "active" : ""} href="/pit-scouting">Pit Scouting</a>
+				</div>
 				{status && <p role="status">{status}</p>}
 				{error && <p className="lookup-error" role="alert">{error}</p>}
 				{!status && !error && <><p>No active scouting event is set for your organization. Open an event and select “Set as active scouting event” to use these tabs.</p><a className="compare-page-link" href="/events">Find an event →</a></>}

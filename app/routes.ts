@@ -24,8 +24,10 @@ export default [
 	route("pit-scouting", "routes/pit-scouting.tsx"),
 	route("match-scouting", "routes/match-scouting.tsx"),
 	route("compare", "routes/compare.tsx"),
+	route("leaderboard", "routes/leaderboard.tsx"),
 	route("events", "routes/event-search.tsx"),
 	route("settings", "routes/settings.tsx"),
+	route("api/leaderboard", "routes/api.leaderboard.ts"),
 	route("events/:league/:season/:eventCode", "routes/event-detail.tsx"),
 	route("terms-of-service", "routes/terms-of-service.tsx"),
 ] satisfies RouteConfig;

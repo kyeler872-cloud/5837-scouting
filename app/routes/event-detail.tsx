@@ -1020,7 +1020,7 @@ export default function EventDetailPage() {
 	return (
 		<Protected requireOrganization={false}>
 			<main className="home-shell">
-				<TopNavigation currentPage={activeTab === "pit" ? "pit" : activeTab === "match" ? "match" : undefined} />
+				<TopNavigation currentPage={activeTab !== "overview" ? "scouting" : undefined} />
 				<div className="event-detail-page">
 					<a className="event-back-link" href={returnTo}>← Back</a>
 					{loading && <p className="event-page-status" aria-busy="true">Loading event...</p>}
@@ -1052,14 +1052,21 @@ export default function EventDetailPage() {
 							</div> : eventData.canAddNotes && <button className="event-add-photo-link" type="button" onClick={() => void editPhotosLink()}>＋ Add photos link</button>}
 						</header>
 						{eventData.warning && <p className="lookup-warning" role="status">{eventData.warning}</p>}
-						<div className="event-workspace-tabs" role="tablist" aria-label="Event scouting">
+						<div className="event-workspace-tabs" role="tablist" aria-label="Event workspace">
 							{([
 								["overview", "Event overview"],
-								["pit", "Pit Scouting"],
-								["match", "Match Scouting"],
-							] as const).map(([tab, label]) => <button key={tab} type="button" role="tab" aria-selected={activeTab === tab}
-								className={activeTab === tab ? "active" : ""} onClick={() => setActiveTab(tab)}>{label}</button>)}
+								["scouting", "Scouting"],
+							] as const).map(([tab, label]) => {
+								const selected = tab === "overview" ? activeTab === "overview" : activeTab !== "overview";
+								return <button key={tab} type="button" role="tab" aria-selected={selected}
+									className={selected ? "active" : ""}
+									onClick={() => setActiveTab(tab === "overview" ? "overview" : activeTab === "pit" ? "pit" : "match")}>{label}</button>;
+							})}
 						</div>
+						{activeTab !== "overview" && <div className="scouting-subtabs event-scouting-subtabs" role="tablist" aria-label="Scouting type">
+							<button type="button" role="tab" aria-selected={activeTab === "match"} className={activeTab === "match" ? "active" : ""} onClick={() => setActiveTab("match")}>Match Scouting</button>
+							<button type="button" role="tab" aria-selected={activeTab === "pit"} className={activeTab === "pit" ? "active" : ""} onClick={() => setActiveTab("pit")}>Pit Scouting</button>
+						</div>}
 						<div hidden={activeTab !== "overview"}>
 						<div className="event-detail-grid">
 							<section className="event-roster" aria-labelledby="event-roster-heading">
